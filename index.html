@@ -7,9 +7,252 @@
   <meta name="description" content="一つの物語から絵本・動画・出版まで。クリエイターのためのAI制作環境">
   <meta name="theme-color" content="#2c3e5d">
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="assets/icon.svg">
-  <link rel="stylesheet" href="css/main.css">
+  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij4KICA8cmVjdCB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcng9IjI4IiBmaWxsPSIjMmMzZTVkIi8+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjQgMzApIj4KICAgIDxwYXRoIGQ9Ik0wIDYgUTIwIC00IDQwIDYgTDQwIDYyIFEyMCA1MiAwIDYyIFoiIGZpbGw9IiNmYWY2ZWUiLz4KICAgIDxwYXRoIGQ9Ik04MCA2IFE2MCAtNCA0MCA2IEw0MCA2MiBRNjAgNTIgODAgNjIgWiIgZmlsbD0iI2U4ZTBkMCIvPgogICAgPHBhdGggZD0iTTAgNiBRMjAgLTQgNDAgNiBNNDAgNiBRNjAgLTQgODAgNiIgc3Ryb2tlPSIjZTA3YTVmIiBzdHJva2Utd2lkdGg9IjQiIGZpbGw9Im5vbmUiLz4KICAgIDxjaXJjbGUgY3g9IjIwIiBjeT0iMjgiIHI9IjUiIGZpbGw9IiNlMDdhNWYiLz4KICAgIDxwYXRoIGQ9Ik01MiAzNCBsOC0xNCA4IDE0IiBzdHJva2U9IiMzZDVhODAiIHN0cm9rZS13aWR0aD0iNCIgZmlsbD0ibm9uZSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPC9nPgo8L3N2Zz4=" type="image/svg+xml">
+  <style>
+/* ============================================================
+ * AI IPクリエイティブOS — メインスタイル
+ * 絵本らしい配色: クリーム地+テラコッタ+ネイビー(docs/03 §7)
+ * ============================================================ */
+:root {
+  --bg: #faf6ee;
+  --panel: #ffffff;
+  --ink: #3a3226;
+  --muted: #8a7d63;
+  --accent: #e07a5f;
+  --accent-dark: #c9603f;
+  --navy: #2c3e5d;
+  --navy-dark: #22304a;
+  --line: #e8e0d0;
+  --blue: #3d5a80;
+  --green: #5f9e6e;
+  --red: #c94f4f;
+  --orange: #e0a03f;
+  --radius: 14px;
+  --shadow: 0 2px 10px rgba(58, 50, 38, .08);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Hiragino Maru Gothic ProN", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+#app { display: flex; min-height: 100vh; }
+
+/* ---------- サイドバー ---------- */
+#sidebar {
+  width: 240px; flex-shrink: 0;
+  background: var(--navy); color: #f0ead8;
+  display: flex; flex-direction: column;
+  position: sticky; top: 0; height: 100vh;
+}
+.brand { display: flex; gap: 10px; align-items: center; padding: 20px 16px; }
+.brand-icon { font-size: 1.8rem; }
+.brand-name { font-weight: bold; font-size: .95rem; }
+.brand-sub { font-size: .7rem; opacity: .7; }
+#nav { display: flex; flex-direction: column; padding: 8px; gap: 2px; }
+.nav-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; border-radius: 10px;
+  color: #f0ead8; text-decoration: none; font-size: .95rem;
+}
+.nav-item:hover { background: var(--navy-dark); }
+.nav-item.active { background: var(--accent); color: #fff; font-weight: bold; }
+.nav-icon { font-size: 1.1rem; }
+.sidebar-foot { margin-top: auto; padding: 14px 16px; font-size: .7rem; opacity: .6; }
+
+/* ---------- メイン ---------- */
+#main { flex: 1; padding: 28px 32px 80px; max-width: 1080px; }
+.page-head {
+  display: flex; justify-content: space-between; align-items: flex-start;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 18px;
+}
+.page-head h1 { margin: 0; font-size: 1.5rem; }
+h2 { font-size: 1.1rem; margin: 0 0 10px; }
+h3 { font-size: 1rem; margin: 0; }
+a { color: var(--blue); }
+hr { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
+.muted { color: var(--muted); font-size: .85rem; }
+.mono { font-family: ui-monospace, Menlo, monospace; font-size: .8rem; }
+.spacer { flex: 1; }
+.row-gap { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* ---------- カード ---------- */
+.card {
+  background: var(--panel); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 20px; margin-bottom: 18px;
+  border: 1px solid var(--line);
+}
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.empty {
+  text-align: center; padding: 36px 20px; color: var(--muted);
+  background: var(--panel); border: 2px dashed var(--line);
+  border-radius: var(--radius); margin-bottom: 18px;
+}
+
+/* ---------- ボタン ---------- */
+.btn, .btn-sm {
+  border: 1px solid var(--line); background: #fff; color: var(--ink);
+  border-radius: 10px; padding: 8px 14px; cursor: pointer;
+  font-family: inherit; font-size: .9rem; transition: .15s;
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.btn-sm { padding: 4px 10px; font-size: .8rem; border-radius: 8px; }
+.btn:hover, .btn-sm:hover { border-color: var(--accent); box-shadow: var(--shadow); }
+.btn-accent { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: bold; }
+.btn-accent:hover { background: var(--accent-dark); }
+.btn-big { font-size: 1.05rem; padding: 12px 22px; }
+.btn-ghost { background: none; border: none; cursor: pointer; font-size: 1rem; padding: 4px 8px; border-radius: 8px; }
+.btn-ghost:hover { background: var(--bg); }
+label.btn input[type="file"] { display: none; }
+
+/* ---------- バッジ・進捗 ---------- */
+.badge {
+  display: inline-block; padding: 1px 10px; border-radius: 99px;
+  background: var(--bg); border: 1px solid var(--line); font-size: .75rem;
+}
+.badge-green  { background: #e7f3ea; border-color: var(--green); color: #3c6e49; }
+.badge-blue   { background: #e8eef7; border-color: var(--blue); color: var(--blue); }
+.badge-red    { background: #f9e7e7; border-color: var(--red); color: var(--red); }
+.badge-orange { background: #f9f0dd; border-color: var(--orange); color: #9c6d1e; }
+.progress {
+  flex: 1; min-width: 80px; height: 8px; border-radius: 99px;
+  background: var(--line); overflow: hidden;
+}
+.progress-bar { height: 100%; background: linear-gradient(90deg, var(--accent), var(--orange)); }
+
+/* ---------- ダッシュボード ---------- */
+.next-card { border-left: 6px solid var(--accent); }
+.next-label { font-size: .8rem; color: var(--accent); font-weight: bold; }
+.next-title { font-size: 1.1rem; margin: 4px 0 12px; }
+.series-block { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+.series-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.ep-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; border-radius: 10px; cursor: pointer; transition: .15s;
+}
+.ep-row:hover { background: var(--bg); }
+.ep-num { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+.ep-title { font-weight: bold; }
+.ep-pct { font-size: .8rem; color: var(--muted); width: 40px; text-align: right; }
+
+/* ---------- 聖書 ---------- */
+.series-select { max-width: 260px; }
+.bible-summary { display: flex; flex-direction: column; gap: 4px; font-size: .9rem; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+.tab {
+  border: 1px solid var(--line); background: #fff; border-radius: 99px;
+  padding: 6px 14px; cursor: pointer; font-family: inherit; font-size: .85rem;
+}
+.tab.active { background: var(--navy); color: #fff; border-color: var(--navy); font-weight: bold; }
+.entity-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.entity-card {
+  border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 4px; background: var(--bg);
+}
+.entity-name { font-weight: bold; }
+.entity-detail { overflow: hidden; }
+.entity-actions { display: flex; gap: 6px; margin-top: 6px; }
+.rel-row { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+
+/* ---------- 制作ウィザード ---------- */
+.wizard-nav { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }
+.wstep {
+  border: 1px solid var(--line); background: #fff; border-radius: 10px;
+  padding: 8px 12px; cursor: pointer; font-family: inherit; font-size: .82rem;
+}
+.wstep.active { border-color: var(--accent); background: #fdf0ec; font-weight: bold; }
+.wizard-foot { display: flex; justify-content: space-between; margin-top: 20px; }
+.script-area { width: 100%; font-size: 1rem; line-height: 1.9; }
+.page-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; background: var(--bg); }
+.page-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.page-card textarea { width: 100%; }
+.accordion { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 10px; background: var(--bg); padding: 0 14px; }
+.accordion summary { cursor: pointer; padding: 12px 0; font-weight: bold; }
+.accordion .form { margin-bottom: 12px; }
+.img-attach { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.thumb { height: 60px; border-radius: 8px; border: 1px solid var(--line); }
+.export-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.export-btn { justify-content: center; padding: 16px; font-size: .95rem; }
+.log-list { margin: 0; padding-left: 20px; }
+.log-list li { margin-bottom: 6px; }
+
+/* ---------- AI連携カード ---------- */
+.ai-card {
+  border: 2px solid var(--blue); border-radius: 12px;
+  padding: 14px 16px; margin-bottom: 14px; background: #f6f9fd;
+}
+.ai-card-title { font-weight: bold; color: var(--blue); margin-bottom: 6px; }
+.ai-steps { margin: 0 0 10px; padding-left: 20px; font-size: .88rem; }
+.ai-steps li { margin-bottom: 6px; }
+.ai-card textarea { width: 100%; margin-bottom: 8px; }
+
+/* ---------- レビュー・提案 ---------- */
+.finding-row { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.suggestion-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; background: var(--bg); }
+.suggestion-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.suggestion-body { white-space: pre-wrap; margin: 8px 0; font-size: .9rem; }
+
+/* ---------- 履歴 ---------- */
+.version-row { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+
+/* ---------- エージェント一覧 ---------- */
+.agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.agent-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--bg); display: flex; flex-direction: column; gap: 4px; font-size: .85rem; }
+.agent-name { font-weight: bold; font-size: .95rem; }
+
+/* ---------- フォーム ---------- */
+.form { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px 14px; margin: 10px 0; }
+.field { display: flex; flex-direction: column; gap: 3px; }
+.field-label { font-size: .78rem; color: var(--muted); font-weight: bold; }
+.field-hint { font-size: .72rem; color: var(--muted); }
+input, textarea, select {
+  font-family: inherit; font-size: .9rem; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+  background: #fff; width: 100%;
+}
+input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
+textarea { resize: vertical; }
+
+/* ---------- モーダル ---------- */
+.modal-overlay {
+  position: fixed; inset: 0; background: rgba(44, 62, 93, .45);
+  display: flex; align-items: center; justify-content: center; z-index: 100; padding: 20px;
+}
+.modal-box {
+  background: var(--panel); border-radius: var(--radius); box-shadow: 0 10px 40px rgba(0,0,0,.25);
+  width: min(680px, 100%); max-height: 86vh; display: flex; flex-direction: column;
+}
+.modal-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px 0; }
+.modal-head h3 { margin: 0; }
+.modal-body { padding: 10px 20px; overflow-y: auto; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px 16px; }
+
+/* ---------- トースト ---------- */
+#toast-root { position: fixed; bottom: 20px; right: 20px; z-index: 200; display: flex; flex-direction: column; gap: 8px; }
+.toast {
+  background: var(--navy); color: #fff; border-radius: 10px; padding: 12px 18px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.25); max-width: 360px; font-size: .88rem;
+  opacity: 0; transform: translateY(10px); transition: .3s;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast-success { background: var(--green); }
+.toast-error { background: var(--red); }
+
+/* ---------- レスポンシブ ---------- */
+@media (max-width: 760px) {
+  #app { flex-direction: column; }
+  #sidebar { width: 100%; height: auto; position: static; }
+  #nav { flex-direction: row; flex-wrap: wrap; }
+  .sidebar-foot { display: none; }
+  #main { padding: 16px 14px 60px; }
+  .form { grid-template-columns: 1fr; }
+}
+  </style>
 </head>
 <body>
   <div id="app">
@@ -29,19 +272,6 @@
   <div id="modal-root"></div>
   <div id="toast-root"></div>
 
-  <!-- 基盤層 → AI層 → 機能層 → UI層 の順(docs/02 §5) -->
-  <script src="js/core/models.js"></script>
-  <script src="js/core/storage.js"></script>
-  <script src="js/core/store.js"></script>
-  <script src="js/ai/providers.js"></script>
-  <script src="js/ai/agents.js"></script>
-  <script src="js/ai/orchestrator.js"></script>
-  <script src="js/features/export.js"></script>
-  <script src="js/ui/components.js"></script>
-  <script src="js/ui/views_dashboard.js"></script>
-  <script src="js/ui/views_bible.js"></script>
-  <script src="js/ui/views_episode.js"></script>
-  <script src="js/ui/views_misc.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/app.bundle.js"></script>
 </body>
 </html>
