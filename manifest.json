@@ -1,0 +1,13 @@
+{
+  "name": "AI IPクリエイティブOS",
+  "short_name": "AIPOS",
+  "description": "物語から、すべてのコンテンツへ。クリエイターのためのAI制作環境",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#faf6ee",
+  "theme_color": "#2c3e5d",
+  "lang": "ja",
+  "icons": [
+    { "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
