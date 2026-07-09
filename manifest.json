@@ -8,6 +8,6 @@
   "theme_color": "#2c3e5d",
   "lang": "ja",
   "icons": [
-    { "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+    { "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij4KICA8cmVjdCB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcng9IjI4IiBmaWxsPSIjMmMzZTVkIi8+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjQgMzApIj4KICAgIDxwYXRoIGQ9Ik0wIDYgUTIwIC00IDQwIDYgTDQwIDYyIFEyMCA1MiAwIDYyIFoiIGZpbGw9IiNmYWY2ZWUiLz4KICAgIDxwYXRoIGQ9Ik04MCA2IFE2MCAtNCA0MCA2IEw0MCA2MiBRNjAgNTIgODAgNjIgWiIgZmlsbD0iI2U4ZTBkMCIvPgogICAgPHBhdGggZD0iTTAgNiBRMjAgLTQgNDAgNiBNNDAgNiBRNjAgLTQgODAgNiIgc3Ryb2tlPSIjZTA3YTVmIiBzdHJva2Utd2lkdGg9IjQiIGZpbGw9Im5vbmUiLz4KICAgIDxjaXJjbGUgY3g9IjIwIiBjeT0iMjgiIHI9IjUiIGZpbGw9IiNlMDdhNWYiLz4KICAgIDxwYXRoIGQ9Ik01MiAzNCBsOC0xNCA4IDE0IiBzdHJva2U9IiMzZDVhODAiIHN0cm9rZS13aWR0aD0iNCIgZmlsbD0ibm9uZSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPC9nPgo8L3N2Zz4=", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
   ]
 }
