@@ -1,14 +1,7 @@
 'use strict';
 /* Service Worker — ネットワーク優先+キャッシュfallback(オフライン対応) */
-const CACHE = 'aipos-v1.0.0';
-const SHELL = [
-  './', './index.html', './manifest.json', './assets/icon.svg', './css/main.css',
-  './js/core/models.js', './js/core/storage.js', './js/core/store.js',
-  './js/ai/providers.js', './js/ai/agents.js', './js/ai/orchestrator.js',
-  './js/features/export.js',
-  './js/ui/components.js', './js/ui/views_dashboard.js', './js/ui/views_bible.js',
-  './js/ui/views_episode.js', './js/ui/views_misc.js', './js/app.js'
-];
+const CACHE = 'aipos-v1.0.1';
+const SHELL = ['./', './index.html', './manifest.json', './js/app.bundle.js'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
