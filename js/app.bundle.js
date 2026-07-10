@@ -7,7 +7,7 @@
  * ============================================================ */
 const AIPOS = window.AIPOS = window.AIPOS || {};
 
-AIPOS.APP_VERSION = '1.0.0';
+AIPOS.APP_VERSION = '1.1.0';
 AIPOS.SCHEMA_VERSION = 1;
 
 AIPOS.uid = (prefix = 'e') =>
@@ -64,7 +64,8 @@ AIPOS.factories = {
   series: () => ({
     projectId: '', name: '', catchcopy: '', theme: '', targetAudience: '',
     artStyle: '', aspect: '16:9', toneRules: '', worldRules: '',
-    ngWords: '', notes: ''
+    ngWords: '', notes: '',
+    voice: { voiceURI: '', rate: 0.9, pitch: 1 }   // 読み聞かせプレビューの声設定
   }),
 
   episodes: () => ({
@@ -81,7 +82,8 @@ AIPOS.factories = {
     prompts: {},
     narration: Object.fromEntries(AIPOS.NARRATION_FIELDS.map(f => [f.key, ''])),
     video: { zoom: '', pan: '', fade: '', se: '', bgm: '', duration: '' }, // Phase 3 受け皿
-    imageName: '', imageDataUrl: ''
+    imageName: '', imageDataUrl: '',          // imageDataUrlは旧形式(後方互換用)
+    imageKey: '', audioKey: '', audioName: '' // 画像・音声の実体はIndexedDB(AssetStore)
   }),
 
   characters: () => ({
@@ -184,6 +186,60 @@ AIPOS.seedDB = () => {
   AIPOS.StorageProvider = StorageProvider;
   AIPOS.LocalStorageProvider = LocalStorageProvider;
 
+  /* ------------------------------------------------------------
+   * AssetStore — 画像・音声などの大きなファイル置き場(IndexedDB)
+   * localStorageの容量制限(約5MB)を回避する。キーは 'img_<pageId>' 等。
+   * ------------------------------------------------------------ */
+  const ADB_NAME = 'aipos_assets_v1';
+  const ADB_STORE = 'assets';
+
+  AIPOS.assets = {
+    _dbp: null,
+    _open() {
+      if (this._dbp) return this._dbp;
+      this._dbp = new Promise((resolve) => {
+        if (!window.indexedDB) { resolve(null); return; }
+        const req = indexedDB.open(ADB_NAME, 1);
+        req.onupgradeneeded = () => { req.result.createObjectStore(ADB_STORE); };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => { console.warn('[AIPOS] IndexedDBを開けません'); resolve(null); };
+      });
+      return this._dbp;
+    },
+    async put(key, blob) {
+      const db = await this._open();
+      if (!db) throw new Error('この環境ではファイルを保存できません(プライベートモード?)');
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(ADB_STORE, 'readwrite');
+        tx.objectStore(ADB_STORE).put(blob, key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => reject(tx.error || new Error('保存に失敗しました'));
+      });
+    },
+    async get(key) {
+      if (!key) return null;
+      const db = await this._open();
+      if (!db) return null;
+      return new Promise((resolve) => {
+        const tx = db.transaction(ADB_STORE, 'readonly');
+        const req = tx.objectStore(ADB_STORE).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    },
+    async del(key) {
+      if (!key) return;
+      const db = await this._open();
+      if (!db) return;
+      return new Promise((resolve) => {
+        const tx = db.transaction(ADB_STORE, 'readwrite');
+        tx.objectStore(ADB_STORE).delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    }
+  };
+
 })(window.AIPOS);
 'use strict';
 /* ============================================================
@@ -275,12 +331,23 @@ AIPOS.seedDB = () => {
           .forEach(t => this.list(t, x => x.seriesId === id).forEach(x => this.remove(t, x.id)));
       }
       if (type === 'episodes') {
-        this.list('pages', p => p.episodeId === id).forEach(p => delete this.col('pages')[p.id]);
+        this.list('pages', p => p.episodeId === id).forEach(p => {
+          this._delPageAssets(p);
+          delete this.col('pages')[p.id];
+        });
         this.list('suggestions', s => s.episodeId === id).forEach(s => delete this.col('suggestions')[s.id]);
       }
+      if (type === 'pages') this._delPageAssets(e);
       delete this.col(type)[id];
       this.persist();
       this.emit({ op: 'remove', type, id });
+    }
+
+    /* IndexedDB上の画像・音声を掃除(失敗しても本体削除は続行) */
+    _delPageAssets(page) {
+      if (!page || !AIPOS.assets) return;
+      if (page.imageKey) AIPOS.assets.del(page.imageKey);
+      if (page.audioKey) AIPOS.assets.del(page.audioKey);
     }
 
     /* ---- バージョン管理 ---- */
@@ -1049,13 +1116,30 @@ AIPOS.seedDB = () => {
       return md.join('\n');
     },
 
+    /* ページ画像をdataURLで取得(IndexedDB優先・旧dataURL互換) */
+    async pageImageDataUrl(page) {
+      if (page.imageKey && AIPOS.assets) {
+        const blob = await AIPOS.assets.get(page.imageKey);
+        if (blob) {
+          return await new Promise(resolve => {
+            const r = new FileReader();
+            r.onload = () => resolve(r.result);
+            r.onerror = () => resolve('');
+            r.readAsDataURL(blob);
+          });
+        }
+      }
+      return page.imageDataUrl || '';
+    },
+
     /* 印刷・確認用のHTML絵本(1ページ=1シート) */
-    episodeHTML(store, episodeId) {
+    async episodeHTML(store, episodeId) {
       const { episode, series, pages } = gather(store, episodeId);
-      const sheets = pages.map(p => `
+      const imgs = await Promise.all(pages.map(p => this.pageImageDataUrl(p)));
+      const sheets = pages.map((p, i) => `
   <section class="sheet">
-    ${p.imageDataUrl ? `<img src="${p.imageDataUrl}" alt="ページ${p.number}">`
-                     : `<div class="ph">🖼 ページ${p.number}のイラスト${p.imageName ? '(' + esc(p.imageName) + ')' : ''}</div>`}
+    ${imgs[i] ? `<img src="${imgs[i]}" alt="ページ${p.number}">`
+              : `<div class="ph">🖼 ページ${p.number}のイラスト${p.imageName ? '(' + esc(p.imageName) + ')' : ''}</div>`}
     <p class="text">${esc(p.text).replace(/\n/g, '<br>')}</p>
     <div class="num">- ${p.number} -</div>
   </section>`).join('\n');
@@ -1146,13 +1230,320 @@ ${sheets}
 
     /* ファイルダウンロード共通 */
     download(filename, text, mime = 'text/plain') {
-      const blob = new Blob([text], { type: mime + ';charset=utf-8' });
+      this.downloadBlob(filename, new Blob([text], { type: mime + ';charset=utf-8' }));
+    },
+
+    downloadBlob(filename, blob) {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = filename;
       a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     }
+  };
+
+})(window.AIPOS);
+'use strict';
+/* ============================================================
+ * features/video.js — 読み聞かせ・動画化(Video Director v1)
+ *  - 声選択+朗読プレビュー: Web Speech API(端末内蔵・無料)
+ *  - 動画ファイル書き出し: canvas + MediaRecorder(完全ローカル)
+ *    ※端末の読み上げ音声はブラウザ仕様上ファイルに録音できないため、
+ *      動画の音声はページに添付した音声ファイル(VOICEVOX等)を合成する。
+ * ============================================================ */
+(function (AIPOS) {
+
+  const video = AIPOS.video = {};
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  /* ================= 声(Web Speech API) ================= */
+
+  /* 端末の声一覧(非同期読み込みに対応) */
+  video.loadVoices = () => new Promise(resolve => {
+    if (!('speechSynthesis' in window)) { resolve([]); return; }
+    const pick = () => {
+      const all = speechSynthesis.getVoices();
+      if (all.length) { resolve(all); return true; }
+      return false;
+    };
+    if (pick()) return;
+    speechSynthesis.addEventListener('voiceschanged', () => pick(), { once: true });
+    setTimeout(() => { if (!pick()) resolve([]); }, 1500);
+  });
+
+  /* 日本語の声を優先して返す(無ければ全部) */
+  video.japaneseVoices = all => {
+    const ja = all.filter(v => String(v.lang || '').toLowerCase().startsWith('ja'));
+    return ja.length ? ja : all;
+  };
+
+  video.findVoice = (all, voiceURI) => all.find(v => v.voiceURI === voiceURI) || null;
+
+  /* 1回だけ読み上げる(終わったらresolve) */
+  video.speak = (text, cfg = {}) => new Promise(resolve => {
+    if (!('speechSynthesis' in window) || !String(text || '').trim()) { resolve(); return; }
+    const u = new SpeechSynthesisUtterance(String(text));
+    if (cfg.voice) u.voice = cfg.voice;
+    u.lang = (cfg.voice && cfg.voice.lang) || 'ja-JP';
+    u.rate = cfg.rate || 0.9;
+    u.pitch = cfg.pitch || 1;
+    u.onend = () => resolve();
+    u.onerror = () => resolve();
+    speechSynthesis.speak(u);
+  });
+
+  video.stopSpeak = () => { try { speechSynthesis.cancel(); } catch (e) { /* noop */ } };
+
+  /* ================= ページ素材の取得 ================= */
+
+  video.pageImageBitmap = async (page) => {
+    try {
+      if (page.imageKey && AIPOS.assets) {
+        const blob = await AIPOS.assets.get(page.imageKey);
+        if (blob) return await createImageBitmap(blob);
+      }
+      if (page.imageDataUrl) { // 旧形式(localStorage内dataURL)の後方互換
+        const blob = await (await fetch(page.imageDataUrl)).blob();
+        return await createImageBitmap(blob);
+      }
+    } catch (e) { console.warn('[AIPOS] 画像読み込み失敗:', e); }
+    return null;
+  };
+
+  /* 朗読時間の推定(秒): ゆっくり読みで毎秒約5文字 */
+  video.estimateDuration = text =>
+    Math.max(2.5, String(text || '').replace(/\s/g, '').length / 5 + 1);
+
+  /* ================= 読み聞かせプレビュー ================= */
+
+  let currentAudio = null;
+  const stopAudio = () => {
+    if (currentAudio) { try { currentAudio.pause(); } catch (e) { /* noop */ } currentAudio = null; }
+  };
+  const playBlobAudio = (blob) => new Promise(resolve => {
+    const url = URL.createObjectURL(blob);
+    const a = new Audio(url);
+    currentAudio = a;
+    a.onended = a.onerror = () => { URL.revokeObjectURL(url); if (currentAudio === a) currentAudio = null; resolve(); };
+    a.play().catch(() => resolve());
+    const watch = setInterval(() => {
+      if (currentAudio !== a) { clearInterval(watch); try { a.pause(); } catch (e) { /* noop */ } resolve(); }
+      if (a.ended) clearInterval(watch);
+    }, 200);
+  });
+
+  video._previewing = false;
+
+  /* 全ページを順に「画像表示+朗読」する。onPage(page)で画面を更新してもらう */
+  video.playPreview = async (store, episode, cfg, onPage) => {
+    const pages = store.list('pages', p => p.episodeId === episode.id);
+    video._previewing = true;
+    for (const p of pages) {
+      if (!video._previewing) break;
+      if (onPage) await onPage(p);
+      let spoken = false;
+      if (p.audioKey && AIPOS.assets) {           // 添付音声があれば最優先
+        const blob = await AIPOS.assets.get(p.audioKey);
+        if (blob && video._previewing) { await playBlobAudio(blob); spoken = true; }
+      }
+      if (!spoken && video._previewing) await video.speak(p.text, cfg);
+      if (video._previewing) await sleep(450);
+    }
+    const wasPlaying = video._previewing;
+    video._previewing = false;
+    return wasPlaying;
+  };
+
+  video.stopPreview = () => { video._previewing = false; video.stopSpeak(); stopAudio(); };
+
+  /* ================= キャンバス描画 ================= */
+
+  const FONT = '"Hiragino Maru Gothic ProN", "Hiragino Kaku Gothic ProN", sans-serif';
+
+  function wrapText(c, text, maxWidth) {
+    const out = [];
+    for (const raw of String(text || '').split('\n')) {
+      let line = '';
+      for (const ch of raw) {
+        if (c.measureText(line + ch).width > maxWidth && line) { out.push(line); line = ch; }
+        else line += ch;
+      }
+      out.push(line);
+    }
+    return out.filter((l, i, a) => l !== '' || i < a.length - 1);
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  function drawBG(c, W, H) { c.fillStyle = '#faf6ee'; c.fillRect(0, 0, W, H); }
+
+  function drawSubtitle(c, W, H, text) {
+    c.font = '32px ' + FONT;
+    const lines = wrapText(c, text, W - 240).slice(0, 3);
+    if (!lines.length) return;
+    const lh = 46, boxH = lines.length * lh + 26;
+    roundRect(c, 60, H - boxH - 26, W - 120, boxH, 16);
+    c.fillStyle = 'rgba(44,62,93,.86)';
+    c.fill();
+    c.fillStyle = '#fff';
+    c.textAlign = 'center';
+    let y = H - boxH - 26 + 42;
+    lines.forEach(l => { c.fillText(l, W / 2, y); y += lh; });
+    c.textAlign = 'left';
+  }
+
+  function drawPage(c, W, H, bmp, text, subtitles, pageNo) {
+    drawBG(c, W, H);
+    const subH = (subtitles && text) ? 160 : 0;
+    if (bmp) {
+      const areaW = W - 80, areaH = H - subH - 60;
+      const s = Math.min(areaW / bmp.width, areaH / bmp.height);
+      const w = bmp.width * s, hh = bmp.height * s;
+      c.drawImage(bmp, (W - w) / 2, 30 + (areaH - hh) / 2, w, hh);
+      if (subtitles && text) drawSubtitle(c, W, H, text);
+    } else {
+      /* 画像が無いページは本文をカードとして描く(字幕は重複するので無し) */
+      c.fillStyle = '#3a3226';
+      c.font = '40px ' + FONT;
+      const lines = wrapText(c, text, W - 260).slice(0, 8);
+      const lh = 64;
+      let y = H / 2 - ((lines.length - 1) * lh) / 2;
+      c.textAlign = 'center';
+      lines.forEach(l => { c.fillText(l, W / 2, y); y += lh; });
+      c.textAlign = 'left';
+    }
+    c.fillStyle = '#8a7d63';
+    c.font = '22px ' + FONT;
+    c.textAlign = 'right';
+    if (pageNo != null) c.fillText('- ' + pageNo + ' -', W - 28, 38);
+    c.textAlign = 'left';
+  }
+
+  function drawTitleCard(c, W, H, series, episode) {
+    drawBG(c, W, H);
+    c.textAlign = 'center';
+    c.fillStyle = '#8a7d63';
+    c.font = '30px ' + FONT;
+    c.fillText(`${series.name || ''} 第${episode.number}話`, W / 2, H / 2 - 80);
+    c.fillStyle = '#3a3226';
+    c.font = 'bold 58px ' + FONT;
+    wrapText(c, episode.title || '', W - 200).slice(0, 2)
+      .forEach((l, i) => c.fillText(l, W / 2, H / 2 + i * 74));
+    if (series.catchcopy) {
+      c.fillStyle = '#8a7d63';
+      c.font = '26px ' + FONT;
+      c.fillText(series.catchcopy, W / 2, H / 2 + 130);
+    }
+    c.textAlign = 'left';
+  }
+
+  function drawEndCard(c, W, H, series) {
+    drawBG(c, W, H);
+    c.textAlign = 'center';
+    c.fillStyle = '#3a3226';
+    c.font = 'bold 56px ' + FONT;
+    c.fillText('おしまい', W / 2, H / 2 - 10);
+    c.fillStyle = '#8a7d63';
+    c.font = '26px ' + FONT;
+    c.fillText(series.name || '', W / 2, H / 2 + 50);
+    c.textAlign = 'left';
+  }
+
+  /* ================= 動画ファイル書き出し =================
+   * 実時間レコーディング方式: 添付音声を鳴らしながらキャンバスを録画し、
+   * 1本のwebm(Chrome)/mp4(Safari)としてダウンロードする。 */
+  video.exportEpisode = async (store, episode, opts = {}) => {
+    const subtitles = opts.subtitles !== false;
+    const onProgress = opts.onProgress || (() => {});
+    const isCancelled = opts.isCancelled || (() => false);
+    const T = opts.timeScale || 1; // テスト用(1未満で早回し)。音声ページは実時間。
+
+    const pages = store.list('pages', p => p.episodeId === episode.id);
+    if (!pages.length) throw new Error('ページがありません。先に台本をページに分けてください');
+    const series = store.get('series', episode.seriesId) || {};
+    if (!window.MediaRecorder) throw new Error('このブラウザは動画作成に対応していません');
+
+    const W = 1280, H = 720;
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const c = canvas.getContext('2d');
+
+    const ACtx = window.AudioContext || window.webkitAudioContext;
+    const actx = new ACtx();
+    await actx.resume().catch(() => {});
+    const dest = actx.createMediaStreamDestination();
+    /* 何も鳴っていない間も音声トラックを生かす無音ソース */
+    if (actx.createConstantSource) {
+      const silent = actx.createConstantSource();
+      silent.offset.value = 0;
+      silent.connect(dest);
+      silent.start();
+    }
+
+    const stream = canvas.captureStream(30);
+    dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+
+    const mime = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm']
+      .find(m => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks = [];
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    const stopped = new Promise(res => { rec.onstop = res; });
+
+    drawTitleCard(c, W, H, series, episode);
+    rec.start(250);
+    await sleep(2400 * T);
+
+    let i = 0;
+    for (const p of pages) {
+      if (isCancelled()) break;
+      i++;
+      onProgress(i, pages.length);
+      const bmp = await video.pageImageBitmap(p);
+      drawPage(c, W, H, bmp, p.text, subtitles, p.number);
+      let audioBuf = null;
+      if (p.audioKey && AIPOS.assets) {
+        const blob = await AIPOS.assets.get(p.audioKey);
+        if (blob) {
+          try { audioBuf = await actx.decodeAudioData(await blob.arrayBuffer()); }
+          catch (e) { console.warn('[AIPOS] 音声を読めませんでした:', p.audioName, e); }
+        }
+      }
+      if (audioBuf && actx.state === 'running') {
+        const src = actx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(dest);
+        src.connect(actx.destination); // 作成中の音を聞けるように
+        const ended = new Promise(r => { src.onended = r; });
+        src.start();
+        /* onendedが来ない環境でも音声の長さ+1秒で必ず先へ進む */
+        await Promise.race([ended, sleep(audioBuf.duration * 1000 + 1000)]);
+      } else if (audioBuf) {
+        await sleep(audioBuf.duration * 1000); // 音声が再生できない環境は長さだけ合わせる
+      } else {
+        await sleep(video.estimateDuration(p.text) * 1000 * T);
+      }
+      await sleep(500 * T);
+    }
+
+    if (!isCancelled()) {
+      drawEndCard(c, W, H, series);
+      await sleep(2000 * T);
+    }
+    rec.stop();
+    await stopped;
+    try { actx.close(); } catch (e) { /* noop */ }
+
+    const type = rec.mimeType || mime || 'video/webm';
+    return { blob: new Blob(chunks, { type }), ext: type.includes('mp4') ? 'mp4' : 'webm', cancelled: isCancelled() };
   };
 
 })(window.AIPOS);
@@ -1711,15 +2102,16 @@ ${sheets}
 })(window.AIPOS);
 'use strict';
 /* ============================================================
- * ui/views_episode.js — 制作スタジオ(シンプル3ステップ)
- * ✍️ 台本 → 🎬 動画プロンプト → 📝 改善提案(絵本作家・脚本家目線)
+ * ui/views_episode.js — 制作スタジオ(シンプル4ステップ)
+ * ✍️ 台本 → 🎬 動画プロンプト → 📹 動画にする → 📝 改善提案
  * ============================================================ */
 (function (AIPOS) {
-  const { h, toast, modal, makeForm, badge, empty, copyText, aiAssistCard, deepPatch } = AIPOS.ui;
+  const { h, toast, modal, makeForm, badge, empty, copyText, aiAssistCard } = AIPOS.ui;
 
   const TABS = [
     { id: 'script',   icon: '✍️', label: '台本' },
     { id: 'video',    icon: '🎬', label: '動画プロンプト' },
+    { id: 'movie',    icon: '📹', label: '動画にする' },
     { id: 'feedback', icon: '📝', label: '改善提案' }
   ];
   const EP_STATUS = { draft: ['下書き', ''], making: ['執筆中', 'badge-blue'], review: ['見直し中', 'badge-orange'], done: ['確定', 'badge-green'] };
@@ -1753,6 +2145,7 @@ ${sheets}
     main.append(body);
     if (tab === 'script') tabScript(body, store, episode, series);
     else if (tab === 'video') tabVideo(body, store, episode, series);
+    else if (tab === 'movie') tabMovie(body, store, episode, series);
     else tabFeedback(body, store, episode, series);
   };
 
@@ -1778,7 +2171,10 @@ ${sheets}
     const name = `${series.name}_第${episode.number}話`;
     const body = h('div', { class: 'export-grid' },
       h('button', { class: 'btn export-btn', onclick: () => dl.download(name + '.md', dl.episodeMarkdown(store, episode.id), 'text/markdown') }, '📕 絵本Markdown'),
-      h('button', { class: 'btn export-btn', onclick: () => dl.download(name + '.html', dl.episodeHTML(store, episode.id), 'text/html') }, '🖨 印刷用HTML絵本'),
+      h('button', {
+        class: 'btn export-btn', onclick: async () =>
+          dl.download(name + '.html', await dl.episodeHTML(store, episode.id), 'text/html')
+      }, '🖨 印刷用HTML絵本'),
       h('button', { class: 'btn export-btn', onclick: () => dl.download(name + '_プロンプト.csv', dl.promptsCSV(store, episode.id), 'text/csv') }, '📊 プロンプトCSV'));
     modal('書き出し', body, [{ label: '閉じる', className: 'btn-ghost' }]);
   }
@@ -1814,7 +2210,7 @@ ${sheets}
         h('p', { class: 'muted' }, `現在 ${pages.length} ページに分かれています。台本を大きく書き直したときは、下のボタンで作り直せます。`),
         h('button', {
           class: 'btn-sm', onclick: () => {
-            if (!AIPOS.ui.confirm('台本から作り直します。ページごとの動画プロンプトは失われます(直前の状態は履歴から戻せます)。よろしいですか?')) return;
+            if (!AIPOS.ui.confirm('台本から作り直します。ページごとの動画プロンプトや添付素材は失われます(直前の状態は履歴から戻せます)。よろしいですか?')) return;
             save(true);
             const r = AIPOS.AgentRegistry.get('scriptAnalyzer').run(store, store.get('episodes', ep.id));
             toast((r.ok ? '✅ ' : '⚠️ ') + r.message, r.ok ? 'success' : 'error');
@@ -1835,7 +2231,7 @@ ${sheets}
             if (!ep.scriptRaw || !ep.scriptRaw.trim()) { toast('先に①台本を書いてください', 'error'); return; }
             const r1 = AIPOS.AgentRegistry.get('scriptAnalyzer').run(store, ep);
             if (!r1.ok) { toast('⚠️ ' + r1.message, 'error'); return; }
-            const r2 = AIPOS.AgentRegistry.get('promptGenerator').run(store, store.get('episodes', ep.id), {});
+            AIPOS.AgentRegistry.get('promptGenerator').run(store, store.get('episodes', ep.id), {});
             toast('✅ ページ分けとプロンプト作成が終わりました', 'success');
             AIPOS.rerender();
           }
@@ -1863,7 +2259,7 @@ ${sheets}
         h('span', { class: 'spacer' }),
         h('span', { class: 'muted' }, '画風: ' + (series.artStyle ? series.artStyle.slice(0, 30) + '…' : '未設定')),
         h('a', { href: '#', class: 'muted', onclick: (e) => { e.preventDefault(); AIPOS.state.seriesId = series.id; AIPOS.saveState(); location.hash = '#/bible'; } }, '編集')),
-      h('p', { class: 'muted' }, `💡 ${provider.hint}`),
+      h('p', { class: 'muted' }, `💡 ${provider.hint}。できた画像は「📹 動画にする」タブで各ページに添付してください。`),
       pages.map(p => {
         const ta = h('textarea', { rows: 4 });
         ta.value = p.prompts[provider.id] || '(未生成 — 上の⚡ボタンで生成)';
@@ -1879,36 +2275,243 @@ ${sheets}
                 toast('💾 保存しました', 'success');
               }
             }, '💾')),
-          ta,
-          imageAttach(store, p));
+          ta);
       })));
   }
 
-  function imageAttach(store, page) {
-    const input = h('input', {
-      type: 'file', accept: 'image/*', onchange: e => {
+  /* ============ 📹 動画にする ============ */
+  function tabMovie(body, store, ep, series) {
+    const pages = store.list('pages', p => p.episodeId === ep.id);
+
+    if (!pages.length) {
+      body.append(AIPOS.ui.section('📹 動画にする',
+        h('p', { class: 'muted' }, '先に「🎬 動画プロンプト」タブで台本をページに分けてください。'),
+        h('button', { class: 'btn btn-accent', onclick: () => location.hash = `#/episode/${ep.id}/video` }, '🎬 動画プロンプトへ →')));
+      return;
+    }
+
+    /* --- ① 素材(画像・音声) --- */
+    const withImage = pages.filter(p => p.imageKey || p.imageDataUrl).length;
+    const withAudio = pages.filter(p => p.audioKey).length;
+
+    body.append(AIPOS.ui.section('① 各ページの素材をそろえる',
+      h('div', { class: 'row-gap' },
+        badge(`🖼 画像 ${withImage}/${pages.length}`, withImage === pages.length ? 'badge-green' : ''),
+        badge(`🔊 朗読音声 ${withAudio}/${pages.length}`, withAudio === pages.length ? 'badge-green' : ''),
+        h('span', { class: 'muted' }, '画像が無いページは本文カード、音声が無いページは無音(自動の長さ)になります')),
+      h('details', { class: 'accordion' },
+        h('summary', {}, '🎙 朗読音声(女性の声など)の作り方 — 無料ツール'),
+        h('div', { style: 'padding-bottom:12px' },
+          h('p', { class: 'muted' }, '各ページの「📋 本文コピー」→ 下のようなツールに貼り付けて音声ファイル(mp3/wav)を保存 → そのページに添付してください。声のバリエーションはツール側でたくさん選べます。'),
+          h('ul', { class: 'log-list muted' },
+            h('li', {}, 'VOICEVOX(PCアプリ・無料)— ずんだもん、四国めたん、春日部つむぎ など多数の声'),
+            h('li', {}, '音読さん(Webサイト・無料枠あり)— 自然な女性の声が選べる'),
+            h('li', {}, 'CoeFont / にじボイス など — キャラクター性のある声'),
+            h('li', {}, 'DomoAI — 「📤 書き出し」のナレーション指示書と一緒に使うと演技指示まで反映できます')))),
+      pages.map(p => pageMaterialCard(store, p))));
+
+    /* --- ② 声を選んでプレビュー --- */
+    const voiceCfg = { ...(series.voice || { voiceURI: '', rate: 0.9, pitch: 1 }) };
+    const voiceSelect = h('select', { style: 'max-width:260px' }, h('option', { value: '' }, '(読み込み中…)'));
+    const voiceNote = h('p', { class: 'muted' }, '');
+    AIPOS.video.loadVoices().then(all => {
+      const voices = AIPOS.video.japaneseVoices(all);
+      voiceSelect.innerHTML = '';
+      if (!voices.length) {
+        voiceSelect.append(h('option', { value: '' }, '(この端末に声が見つかりません)'));
+        voiceNote.textContent = '⚠️ この端末では読み上げ音声が使えないようです。プレビューは音声なしで動きます。';
+        return;
+      }
+      voiceSelect.append(...voices.map(v =>
+        h('option', { value: v.voiceURI, selected: v.voiceURI === voiceCfg.voiceURI }, `${v.name}(${v.lang})`)));
+      voiceNote.textContent = `この端末で使える声: ${voices.length}種類。日本語の女性の声(Kyokoなど)がおすすめです。`;
+    });
+    const rateInput = h('input', { type: 'range', min: '0.5', max: '1.4', step: '0.05', value: String(voiceCfg.rate || 0.9) });
+    const pitchInput = h('input', { type: 'range', min: '0.6', max: '1.5', step: '0.05', value: String(voiceCfg.pitch || 1) });
+    const saveVoice = () => {
+      store.update('series', series.id, {
+        voice: { voiceURI: voiceSelect.value, rate: +rateInput.value, pitch: +pitchInput.value }
+      });
+    };
+    voiceSelect.addEventListener('change', saveVoice);
+    rateInput.addEventListener('change', saveVoice);
+    pitchInput.addEventListener('change', saveVoice);
+
+    const currentCfg = async () => {
+      const all = await AIPOS.video.loadVoices();
+      return {
+        voice: AIPOS.video.findVoice(all, voiceSelect.value),
+        rate: +rateInput.value, pitch: +pitchInput.value
+      };
+    };
+
+    body.append(AIPOS.ui.section('② 朗読の声を選ぶ(プレビュー用)',
+      h('div', { class: 'row-gap' },
+        h('span', {}, '声: '), voiceSelect,
+        h('span', { class: 'slider-row' }, h('span', { class: 'muted' }, '速さ'), rateInput),
+        h('span', { class: 'slider-row' }, h('span', { class: 'muted' }, '高さ'), pitchInput),
+        h('button', {
+          class: 'btn', onclick: async () => {
+            AIPOS.video.stopPreview();
+            const cfg = await currentCfg();
+            AIPOS.video.speak((pages[0] && pages[0].text.slice(0, 40)) || 'こんにちは。この声で読み聞かせをします。', cfg);
+          }
+        }, '🔈 試聴'),
+        h('button', { class: 'btn btn-accent', onclick: async () => startPreview(store, ep, series, await currentCfg()) }, '▶️ 通しで読み聞かせ')),
+      voiceNote,
+      h('p', { class: 'muted' }, '※ここで選んだ声は「その場での読み聞かせ再生」に使われます。ブラウザの仕様で端末の声は動画ファイルに録音できないため、動画に声を入れたいときは①で朗読音声ファイルを添付してください。')));
+
+    /* --- ③ 動画ファイルを作る --- */
+    const subCheck = h('input', { type: 'checkbox', checked: true });
+    const progressEl = h('span', { class: 'muted' }, '');
+    let cancelFlag = { on: false };
+    const makeBtn = h('button', {
+      class: 'btn btn-accent btn-big', onclick: async () => {
+        makeBtn.disabled = true;
+        cancelBtn.style.display = '';
+        cancelFlag = { on: false };
+        progressEl.textContent = '準備中…(作成中はこのタブを開いたままにしてください)';
+        try {
+          const { blob, ext, cancelled } = await AIPOS.video.exportEpisode(store, ep, {
+            subtitles: subCheck.checked,
+            onProgress: (i, n) => { progressEl.textContent = `録画中… ページ ${i}/${n}(実際の再生時間ぶんかかります)`; },
+            isCancelled: () => cancelFlag.on
+          });
+          if (cancelled) { toast('中止しました'); }
+          else {
+            AIPOS.exporters.downloadBlob(`${series.name}_第${ep.number}話.${ext}`, blob);
+            toast('🎉 動画ファイルができました!ダウンロードを確認してください', 'success');
+          }
+        } catch (e) {
+          console.error(e);
+          toast('⚠️ 動画を作れませんでした: ' + e.message, 'error');
+        }
+        progressEl.textContent = '';
+        makeBtn.disabled = false;
+        cancelBtn.style.display = 'none';
+      }
+    }, '📹 動画ファイルを作る(1本にまとめる)');
+    const cancelBtn = h('button', { class: 'btn', style: 'display:none', onclick: () => { cancelFlag.on = true; } }, '⏹ 中止');
+
+    body.append(AIPOS.ui.section('③ 動画ファイルを作る',
+      h('p', { class: 'muted' }, 'タイトル画面 → 各ページ(画像+朗読音声+字幕) → 「おしまい」の1本の動画(mp4/webm)を作ってダウンロードします。YouTubeにそのままアップできます。'),
+      h('label', { class: 'row-gap', style: 'margin-bottom:10px' }, subCheck, ' 本文を字幕として画面に入れる'),
+      h('div', { class: 'row-gap' }, makeBtn, cancelBtn, progressEl)));
+  }
+
+  /* ページごとの素材カード(画像+音声) */
+  function pageMaterialCard(store, p) {
+    /* 画像サムネイル(IndexedDBから非同期で読む) */
+    const thumb = h('img', { class: 'thumb', style: 'display:none' });
+    AIPOS.video.pageImageBitmap(p).then(bmp => {
+      if (!bmp) return;
+      const cv = document.createElement('canvas');
+      const s = 72 / bmp.height;
+      cv.width = bmp.width * s; cv.height = 72;
+      cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+      thumb.src = cv.toDataURL();
+      thumb.style.display = '';
+    });
+
+    const imgInput = h('input', {
+      type: 'file', accept: 'image/*', onchange: async e => {
         const file = e.target.files[0];
         if (!file) return;
-        if (file.size > 500 * 1024) {
-          store.update('pages', page.id, { imageName: file.name, imageDataUrl: '' });
-          toast('⚠️ 500KBを超えるためファイル名のみ記録しました', 'error');
-          return;
-        }
-        const reader = new FileReader();
-        reader.onload = () => {
-          store.update('pages', page.id, { imageName: file.name, imageDataUrl: reader.result });
+        if (file.size > 15 * 1024 * 1024) { toast('⚠️ 画像が大きすぎます(15MBまで)', 'error'); return; }
+        try {
+          const key = 'img_' + p.id;
+          await AIPOS.assets.put(key, file);
+          store.update('pages', p.id, { imageKey: key, imageName: file.name, imageDataUrl: '' });
           toast('🖼 画像を添付しました', 'success');
-        };
-        reader.readAsDataURL(file);
+        } catch (err) { toast('⚠️ ' + err.message, 'error'); }
       }
     });
-    return h('div', { class: 'img-attach' },
-      page.imageDataUrl ? h('img', { src: page.imageDataUrl, class: 'thumb' }) : null,
-      page.imageName ? h('span', { class: 'muted' }, '🖼 ' + page.imageName) : h('span', { class: 'muted' }, '生成した画像を添付できます:'),
-      input,
-      page.imageName ? h('button', {
-        class: 'btn-sm', onclick: () => store.update('pages', page.id, { imageName: '', imageDataUrl: '' })
-      }, '添付を外す') : null);
+
+    const audInput = h('input', {
+      type: 'file', accept: 'audio/*', onchange: async e => {
+        const file = e.target.files[0];
+        if (!file) return;
+        if (file.size > 30 * 1024 * 1024) { toast('⚠️ 音声が大きすぎます(30MBまで)', 'error'); return; }
+        try {
+          const key = 'aud_' + p.id;
+          await AIPOS.assets.put(key, file);
+          store.update('pages', p.id, { audioKey: key, audioName: file.name });
+          toast('🔊 朗読音声を添付しました', 'success');
+        } catch (err) { toast('⚠️ ' + err.message, 'error'); }
+      }
+    });
+
+    return h('div', { class: 'page-card' },
+      h('div', { class: 'page-card-head' },
+        h('strong', {}, `ページ ${p.number}`),
+        h('span', { class: 'muted' }, p.text.slice(0, 26)),
+        h('span', { class: 'spacer' }),
+        h('button', { class: 'btn-sm', onclick: () => copyText(p.text, '本文をコピーしました(音声ツールに貼り付けてください)📋') }, '📋 本文コピー')),
+      h('div', { class: 'material-row' },
+        h('div', { class: 'material-box' },
+          thumb,
+          h('span', { class: 'muted' }, p.imageKey || p.imageDataUrl ? '🖼 ' + (p.imageName || '画像あり') : '🖼 画像:'),
+          imgInput,
+          (p.imageKey || p.imageDataUrl) ? h('button', {
+            class: 'btn-sm', onclick: () => {
+              if (p.imageKey) AIPOS.assets.del(p.imageKey);
+              store.update('pages', p.id, { imageKey: '', imageName: '', imageDataUrl: '' });
+            }
+          }, '外す') : null),
+        h('div', { class: 'material-box' },
+          h('span', { class: 'muted' }, p.audioKey ? '🔊 ' + (p.audioName || '音声あり') : '🔊 朗読音声:'),
+          audInput,
+          p.audioKey ? h('button', {
+            class: 'btn-sm', onclick: async () => {
+              const blob = await AIPOS.assets.get(p.audioKey);
+              if (!blob) { toast('音声が見つかりません', 'error'); return; }
+              const a = new Audio(URL.createObjectURL(blob));
+              a.play();
+            }
+          }, '▶ 試聴') : null,
+          p.audioKey ? h('button', {
+            class: 'btn-sm', onclick: () => {
+              AIPOS.assets.del(p.audioKey);
+              store.update('pages', p.id, { audioKey: '', audioName: '' });
+            }
+          }, '外す') : null)));
+  }
+
+  /* 読み聞かせプレビューのオーバーレイ */
+  async function startPreview(store, ep, series, cfg) {
+    AIPOS.video.stopPreview();
+    const img = h('img', { class: 'preview-img', style: 'display:none' });
+    const txt = h('div', { class: 'preview-text' }, '');
+    const label = h('div', { class: 'muted', style: 'text-align:center' }, '');
+    const close = () => { AIPOS.video.stopPreview(); overlay.remove(); };
+    const overlay = h('div', { class: 'modal-overlay', onclick: close },
+      h('div', { class: 'modal-box', style: 'width:min(860px,96vw)', onclick: e => e.stopPropagation() },
+        h('div', { class: 'modal-head' },
+          h('h3', {}, `📖 読み聞かせ — ${ep.title || ''}`),
+          h('button', { class: 'btn-ghost', onclick: close }, '✕')),
+        h('div', { class: 'modal-body' }, label, img, txt),
+        h('div', { class: 'modal-actions' },
+          h('button', { class: 'btn', onclick: close }, '⏹ 停止して閉じる'))));
+    document.body.append(overlay);
+
+    const finished = await AIPOS.video.playPreview(store, ep, cfg, async (p) => {
+      label.textContent = `ページ ${p.number}`;
+      txt.textContent = p.text;
+      const bmp = await AIPOS.video.pageImageBitmap(p);
+      if (bmp) {
+        const cv = document.createElement('canvas');
+        cv.width = bmp.width; cv.height = bmp.height;
+        cv.getContext('2d').drawImage(bmp, 0, 0);
+        img.src = cv.toDataURL();
+        img.style.display = '';
+      } else {
+        img.style.display = 'none';
+      }
+    });
+    if (finished && document.body.contains(overlay)) {
+      label.textContent = 'おしまい';
+      txt.textContent = '🎉 読み聞かせが終わりました';
+    }
   }
 
   /* ============ 📝 改善提案(絵本作家・脚本家目線) ============ */
