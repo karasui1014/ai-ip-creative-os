@@ -780,7 +780,7 @@ AIPOS.seedDB = () => {
         ...chars.flatMap(c => (c.ngWords || '').split('\n'))
       ].map(w => w.trim()).filter(Boolean);
 
-      if (!pages.length) findings.push({ level: 'warn', where: '全体', msg: 'ページがありません。①台本→ページ分割を実行してください。' });
+      if (!pages.length) findings.push({ level: 'info', where: '全体', msg: 'まだページ分割していません。動画プロンプトを作るときに自動で分割されます。' });
 
       const isSmallKids = /[0-6]\s*[〜~-]?\s*[0-9]?\s*歳|幼児|未就学/.test(series.targetAudience || '');
       pages.forEach(p => {
@@ -790,14 +790,12 @@ AIPOS.seedDB = () => {
         const len = p.text.replace(/\s/g, '').length;
         if (isSmallKids && len > 120) findings.push({ level: 'warn', where: `ページ${p.number}`, msg: `文章量が多め(${len}字)。対象年齢${series.targetAudience}には1ページ100字前後がおすすめ` });
         if (len === 0) findings.push({ level: 'warn', where: `ページ${p.number}`, msg: '本文が空です' });
-        const sbFilled = AIPOS.STORYBOARD_FIELDS.filter(f => p.storyboard[f.key]).length;
-        if (sbFilled < 3) findings.push({ level: 'info', where: `ページ${p.number}`, msg: '絵コンテが未記入です(③絵コンテで入力またはAI依頼)' });
       });
 
       store.list('foreshadows', f => f.seriesId === episode.seriesId && f.status === '未回収')
         .forEach(f => findings.push({ level: 'info', where: '伏線', msg: `未回収の伏線「${f.title}」があります(回収候補: ${f.idea || '未定'})` }));
 
-      if (!series.artStyle) findings.push({ level: 'warn', where: '聖書', msg: '画風(artStyle)が未設定です。画像の一貫性のために設定を推奨します' });
+      if (!series.artStyle) findings.push({ level: 'info', where: '設定', msg: '画風(絵のタッチ)が未設定です。設定しておくと画像プロンプトが安定します' });
       return findings;
     },
     buildPrompt(store, episode) {
@@ -828,6 +826,47 @@ AIPOS.seedDB = () => {
         }, 'ai');
       });
       return { ok: true, message: arr.length + '件のレビュー指摘を取り込みました' };
+    }
+  });
+
+  /* ============ 絵本作家・脚本家コーチ(assist)= シンプル画面の改善提案 ============ */
+  reg({
+    id: 'storyWriterCoach', label: 'Story Writer Coach', jp: '絵本作家・脚本家コーチ',
+    role: '絵本作家・脚本家の視点での改善提案(構成・テンポ・感情・読み聞かせやすさ)', status: 'assist', phase: 1,
+    /* 台本(scriptRaw)に直接効く。ページ分割前でも依頼できる */
+    buildPrompt(store, episode) {
+      const series = store.get('series', episode.seriesId) || {};
+      const context = [series.name && `シリーズ名: ${series.name}`,
+        series.targetAudience && `対象読者: ${series.targetAudience}`,
+        series.theme && `テーマ: ${series.theme}`,
+        series.toneRules && `口調ルール: ${series.toneRules}`].filter(Boolean).join(' / ');
+      return [
+        'あなたはベテランの絵本作家であり脚本家です。以下の台本を読み、プロの視点で改善提案をしてください。',
+        '重視する観点: 物語の構成(起承転結)/ページ割りのリズム/読者の感情の起伏/緊張と緩和/読み聞かせやすさ/セリフや描写の自然さ/矛盾や違和感/対象読者への適合。',
+        '良い点も具体的に挙げてください。直すとよい点は理由と具体的な改善案をセットで書いてください。作者の作風は尊重し、書き換えは提案に留めてください。',
+        context ? '【作品情報】' + context : '',
+        '',
+        '【台本】',
+        episode.scriptRaw || '(未入力)',
+        '',
+        '出力形式(JSONのみ・説明文なし):',
+        '```json',
+        '[{"type":"良い点|構成|テンポ|感情|読み聞かせ|セリフ|矛盾|対象読者|その他","message":"具体的な指摘","suggestion":"改善案(あれば)"}]',
+        '```'
+      ].filter(s => s !== '').join('\n');
+    },
+    importResult(store, episode, text) {
+      const arr = AIPOS.parseAIJson(text);
+      if (!Array.isArray(arr)) throw new Error('JSON配列ではありません');
+      arr.forEach(x => {
+        store.add('suggestions', {
+          seriesId: episode.seriesId, episodeId: episode.id, agentId: this.id,
+          title: `[${x.type || 'アドバイス'}]`,
+          body: (x.message || '') + (x.suggestion ? '\n💡 改善案: ' + x.suggestion : ''),
+          payload: null
+        }, 'ai');
+      });
+      return { ok: true, message: arr.length + '件のアドバイスを取り込みました' };
     }
   });
 
@@ -1277,17 +1316,29 @@ ${sheets}
 })(window.AIPOS);
 'use strict';
 /* ============================================================
- * ui/views_dashboard.js — ダッシュボード(作品・進捗・次にやること)
+ * ui/views_dashboard.js — マイ作品(シリーズ一覧・次にやること)
+ * 「作品(Project)」はUIに出さず、シリーズ作成時に裏で1:1生成する。
  * ============================================================ */
 (function (AIPOS) {
   const { h, toast, modal, makeForm, badge, empty } = AIPOS.ui;
 
-  const EP_STATUS = { draft: ['下書き', ''], making: ['制作中', 'badge-blue'], review: ['レビュー中', 'badge-orange'], done: ['完成', 'badge-green'] };
+  const EP_STATUS = { draft: ['下書き', ''], making: ['執筆中', 'badge-blue'], review: ['見直し中', 'badge-orange'], done: ['確定', 'badge-green'] };
 
   AIPOS.views = AIPOS.views || {};
 
+  /* 次にやること(シンプル3ステップ基準: 台本 → 動画プロンプト → 確定) */
+  AIPOS.simpleNextAction = (store, ep) => {
+    if (!ep.scriptRaw || !ep.scriptRaw.trim()) return { tab: 'script', label: '台本を書きましょう' };
+    const pages = store.list('pages', p => p.episodeId === ep.id);
+    if (!pages.length) return { tab: 'video', label: '動画プロンプトを作りましょう(台本から自動でページ分けします)' };
+    const promptDone = pages.every(p => Object.values(p.prompts || {}).some(Boolean));
+    if (!promptDone) return { tab: 'video', label: '動画プロンプトを作りましょう' };
+    if (ep.status !== 'done') return { tab: 'script', label: '読み返して、良ければ「確定する」を押しましょう' };
+    return { tab: 'script', label: '確定済みです。読み返したり、いつでも書き足せます' };
+  };
+
   AIPOS.views.dashboard = (main, store) => {
-    const projects = store.list('projects');
+    const allSeries = store.list('series').sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
 
     /* --- 次にやること(最近更新したエピソード基準) --- */
     const episodes = store.list('episodes')
@@ -1295,99 +1346,98 @@ ${sheets}
     let nextCard = null;
     if (episodes.length) {
       const ep = episodes[0];
-      const na = AIPOS.nextAction(store, ep);
+      const na = AIPOS.simpleNextAction(store, ep);
       nextCard = h('div', { class: 'card next-card' },
         h('div', { class: 'next-label' }, '💡 次にやること'),
         h('div', { class: 'next-title' }, `「${ep.title || '無題'}」— ${na.label}`),
         h('button', {
           class: 'btn btn-accent',
-          onclick: () => location.hash = `#/episode/${ep.id}/${na.step}`
-        }, '続きから制作する →'));
+          onclick: () => location.hash = `#/episode/${ep.id}/${na.tab}`
+        }, '続きから書く →'));
     }
 
-    /* --- 作品カード --- */
-    const projectCards = projects.map(pj => {
-      const seriesList = store.list('series', s => s.projectId === pj.id);
+    /* --- シリーズカード --- */
+    const seriesCards = allSeries.map(sr => {
+      const eps = store.list('episodes', e => e.seriesId === sr.id)
+        .sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
       return h('div', { class: 'card project-card' },
         h('div', { class: 'card-head' },
-          h('h2', {}, '📚 ' + pj.name),
-          h('div', {},
-            h('button', { class: 'btn-ghost', onclick: () => editProject(store, pj) }, '✏️'),
+          h('h2', {}, '📚 ' + sr.name),
+          h('div', { class: 'row-gap' },
+            h('button', { class: 'btn-sm', onclick: () => { AIPOS.state.seriesId = sr.id; AIPOS.saveState(); location.hash = '#/bible'; } }, '詳細設定'),
+            h('button', { class: 'btn-ghost', onclick: () => editSeriesQuick(store, sr) }, '✏️'),
             h('button', {
               class: 'btn-ghost', onclick: () => {
-                if (AIPOS.ui.confirm(`作品「${pj.name}」とその中身をすべて削除します。よろしいですか?`)) {
-                  store.remove('projects', pj.id); toast('削除しました');
+                if (AIPOS.ui.confirm(`シリーズ「${sr.name}」とその中の話をすべて削除します。よろしいですか?`)) {
+                  store.remove('projects', sr.projectId); toast('削除しました');
                 }
               }
             }, '🗑'))),
-        pj.description ? h('p', { class: 'muted' }, pj.description) : null,
-        seriesList.map(sr => {
-          const eps = store.list('episodes', e => e.seriesId === sr.id);
-          return h('div', { class: 'series-block' },
-            h('div', { class: 'series-head' },
-              h('h3', {}, '📖 ' + sr.name),
-              h('div', {},
-                h('button', {
-                  class: 'btn-sm', onclick: () => { AIPOS.state.seriesId = sr.id; AIPOS.saveState(); location.hash = '#/bible'; }
-                }, '聖書を開く'),
-                h('button', { class: 'btn-sm btn-accent', onclick: () => newEpisode(store, sr) }, '+ 新しい話'))),
-            eps.length ? eps.map(ep => {
-              const pct = AIPOS.progress(store, ep);
-              const [stLabel, stCls] = EP_STATUS[ep.status] || EP_STATUS.draft;
-              return h('div', { class: 'ep-row', onclick: () => location.hash = `#/episode/${ep.id}/1` },
-                h('span', { class: 'ep-num' }, `第${ep.number}話`),
-                h('span', { class: 'ep-title' }, ep.title || '(無題)'),
-                badge(stLabel, stCls),
-                h('div', { class: 'progress' },
-                  h('div', { class: 'progress-bar', style: `width:${pct}%` })),
-                h('span', { class: 'ep-pct' }, pct + '%'));
-            }) : empty('まだエピソードがありません。「+ 新しい話」から始めましょう!'));
-        }));
+        sr.catchcopy ? h('p', { class: 'muted' }, sr.catchcopy) : null,
+        h('div', { class: 'series-head' },
+          h('h3', {}, `話一覧(${eps.length})`),
+          h('button', { class: 'btn-sm btn-accent', onclick: () => newEpisode(store, sr) }, '+ 新しい話')),
+        eps.length ? eps.map(ep => {
+          const [stLabel, stCls] = EP_STATUS[ep.status] || EP_STATUS.draft;
+          return h('div', { class: 'ep-row', onclick: () => location.hash = `#/episode/${ep.id}/script` },
+            h('span', { class: 'ep-num' }, `第${ep.number}話`),
+            h('span', { class: 'ep-title' }, ep.title || '(無題)'),
+            badge(stLabel, stCls),
+            h('span', { class: 'spacer' }),
+            h('span', { class: 'muted' }, new Date(ep.updatedAt).toLocaleDateString('ja-JP')));
+        }) : empty('まだ話がありません。「+ 新しい話」から始めましょう!'));
     });
 
     const children = [
       h('div', { class: 'page-head' },
-        h('h1', {}, '🏠 ダッシュボード'),
-        h('button', { class: 'btn btn-accent', onclick: () => newProject(store) }, '+ 新しい作品を作る')),
+        h('h1', {}, '🏠 マイ作品'),
+        h('button', { class: 'btn btn-accent', onclick: () => newSeries(store) }, '+ 新しいシリーズを作る')),
       nextCard,
-      ...(projects.length ? projectCards : [empty('作品がありません。「+ 新しい作品を作る」から始めましょう!')])
+      ...(allSeries.length ? seriesCards : [empty('まだシリーズがありません。「+ 新しいシリーズを作る」から始めましょう!')])
     ];
     main.append(...children.filter(Boolean));
   };
 
-  /* --- 新規作品ウィザード(作品+シリーズ聖書の核を一度に作る) --- */
-  function newProject(store) {
+  /* --- 新しいシリーズを作る(名前をつけるだけでOK。作品の入れ物は裏で自動生成) --- */
+  function newSeries(store) {
     const form = makeForm([
-      { key: 'pjName', label: '作品名(IP名)', ph: '例: ローファイ探偵' },
-      { key: 'srName', label: 'シリーズ名', ph: '例: 第1シリーズ' },
-      { key: 'theme', label: 'テーマ', ph: '例: 友情とおもいやり' },
-      { key: 'targetAudience', label: '読者ターゲット', ph: '例: 3〜6歳' },
-      { key: 'artStyle', label: '画風(画像プロンプトに毎回同梱)', type: 'textarea', rows: 2, ph: '例: やわらかい水彩絵本風、パステルカラー' }
+      { key: 'name', label: 'シリーズ名', ph: '例: ローファイ探偵' },
+      { key: 'targetAudience', label: '対象読者(任意)', ph: '例: 3〜6歳' },
+      { key: 'artStyle', label: '画風・絵のタッチ(任意)', type: 'textarea', rows: 2, ph: '例: やわらかい水彩絵本風、パステルカラー(動画プロンプトに毎回自動で入ります)' }
     ]);
-    modal('新しい作品を作る', form.el, [
+    modal('新しいシリーズを作る', form.el, [
       { label: 'キャンセル', className: 'btn-ghost' },
       {
         label: '作成', className: 'btn btn-accent', onClick: () => {
           const v = form.read();
-          if (!v.pjName) { toast('作品名を入れてください', 'error'); return false; }
-          const pj = store.add('projects', { name: v.pjName });
-          store.add('series', {
-            projectId: pj.id, name: v.srName || v.pjName,
-            theme: v.theme, targetAudience: v.targetAudience, artStyle: v.artStyle
+          if (!v.name) { toast('シリーズ名を入れてください', 'error'); return false; }
+          const pj = store.add('projects', { name: v.name });
+          const sr = store.add('series', {
+            projectId: pj.id, name: v.name,
+            targetAudience: v.targetAudience, artStyle: v.artStyle
           });
-          toast('✅ 作品を作成しました!まずはシリーズ聖書にキャラクターを登録しましょう', 'success');
+          toast('✅ シリーズを作成しました!「+ 新しい話」から台本を書きましょう', 'success');
         }
       }]);
   }
 
-  function editProject(store, pj) {
+  function editSeriesQuick(store, sr) {
     const form = makeForm([
-      { key: 'name', label: '作品名' },
-      { key: 'description', label: '概要', type: 'textarea' }
-    ], pj);
-    modal('作品を編集', form.el, [
+      { key: 'name', label: 'シリーズ名' },
+      { key: 'targetAudience', label: '対象読者(任意)' },
+      { key: 'artStyle', label: '画風・絵のタッチ(任意)', type: 'textarea', rows: 2 }
+    ], sr);
+    modal('シリーズ設定', form.el, [
       { label: 'キャンセル', className: 'btn-ghost' },
-      { label: '保存', className: 'btn btn-accent', onClick: () => { store.update('projects', pj.id, form.read()); toast('保存しました', 'success'); } }]);
+      {
+        label: '保存', className: 'btn btn-accent', onClick: () => {
+          const v = form.read();
+          store.update('series', sr.id, v, { version: true });
+          const pj = store.get('projects', sr.projectId);
+          if (pj && v.name) store.update('projects', pj.id, { name: v.name });
+          toast('✅ 保存しました', 'success');
+        }
+      }]);
   }
 
   function newEpisode(store, series) {
@@ -1396,13 +1446,13 @@ ${sheets}
       { key: 'title', label: 'タイトル', ph: '例: モモとどんぐりのやくそく' },
       { key: 'number', label: '話数', type: 'number' }
     ], { number: nextNum });
-    modal(`「${series.name}」の新しいエピソード`, form.el, [
+    modal(`「${series.name}」の新しい話`, form.el, [
       { label: 'キャンセル', className: 'btn-ghost' },
       {
-        label: '作成して制作開始', className: 'btn btn-accent', onClick: () => {
+        label: '作成して台本を書く', className: 'btn btn-accent', onClick: () => {
           const v = form.read();
           const ep = store.add('episodes', { seriesId: series.id, title: v.title || '無題', number: v.number || nextNum });
-          location.hash = `#/episode/${ep.id}/1`;
+          location.hash = `#/episode/${ep.id}/script`;
         }
       }]);
   }
@@ -1520,8 +1570,8 @@ ${sheets}
   AIPOS.views.bible = (main, store) => {
     const allSeries = store.list('series');
     if (!allSeries.length) {
-      main.append(h('div', { class: 'page-head' }, h('h1', {}, '📖 シリーズ聖書')),
-        empty('まずダッシュボードから作品を作ってください'));
+      main.append(h('div', { class: 'page-head' }, h('h1', {}, '📖 詳細設定')),
+        empty('まずマイ作品からシリーズを作ってください'));
       return;
     }
     if (!store.get('series', AIPOS.state.seriesId)) AIPOS.state.seriesId = allSeries[0].id;
@@ -1532,20 +1582,20 @@ ${sheets}
     const selector = h('select', {
       class: 'series-select',
       onchange: e => { AIPOS.state.seriesId = e.target.value; AIPOS.saveState(); AIPOS.rerender(); }
-    }, allSeries.map(s => {
-      const pj = store.get('projects', s.projectId);
-      return h('option', { value: s.id, selected: s.id === series.id }, `${pj ? pj.name + ' / ' : ''}${s.name}`);
-    }));
+    }, allSeries.map(s => h('option', { value: s.id, selected: s.id === series.id }, s.name)));
 
     main.append(h('div', { class: 'page-head' },
-      h('h1', {}, '📖 シリーズ聖書'),
+      h('div', {},
+        h('a', { href: '#/dashboard', class: 'muted' }, '← マイ作品'),
+        h('h1', {}, '📖 詳細設定'),
+        h('p', { class: 'muted' }, 'キャラクターや世界観など、こだわりたい人向けの任意設定です。設定しなくても台本は書けます。')),
       h('div', { class: 'row-gap' },
         selector,
-        h('button', { class: 'btn', onclick: () => editSeries(store, series) }, '⚙️ シリーズ設定'),
+        h('button', { class: 'btn', onclick: () => editSeries(store, series) }, '⚙️ シリーズ基本設定'),
         h('button', {
           class: 'btn', onclick: () =>
-            AIPOS.exporters.download(`聖書_${series.name}.md`, AIPOS.exporters.bibleMarkdown(store, series.id), 'text/markdown')
-        }, '📤 聖書を書き出し'))));
+            AIPOS.exporters.download(`設定_${series.name}.md`, AIPOS.exporters.bibleMarkdown(store, series.id), 'text/markdown')
+        }, '📤 書き出し'))));
 
     /* --- 聖書サマリー --- */
     main.append(h('div', { class: 'card bible-summary' },
@@ -1661,183 +1711,145 @@ ${sheets}
 })(window.AIPOS);
 'use strict';
 /* ============================================================
- * ui/views_episode.js — 制作スタジオ(7ステップウィザード)
- * ①台本 ②ページ ③絵コンテ ④画像プロンプト
- * ⑤ナレーション ⑥公開素材 ⑦書き出し
+ * ui/views_episode.js — 制作スタジオ(シンプル3ステップ)
+ * ✍️ 台本 → 🎬 動画プロンプト → 📝 改善提案(絵本作家・脚本家目線)
  * ============================================================ */
 (function (AIPOS) {
   const { h, toast, modal, makeForm, badge, empty, copyText, aiAssistCard, deepPatch } = AIPOS.ui;
 
-  const STEP_ICON = { done: '✅', partial: '🟡', todo: '⚪️' };
+  const TABS = [
+    { id: 'script',   icon: '✍️', label: '台本' },
+    { id: 'video',    icon: '🎬', label: '動画プロンプト' },
+    { id: 'feedback', icon: '📝', label: '改善提案' }
+  ];
+  const EP_STATUS = { draft: ['下書き', ''], making: ['執筆中', 'badge-blue'], review: ['見直し中', 'badge-orange'], done: ['確定', 'badge-green'] };
 
-  AIPOS.views.episode = (main, store, episodeId, step) => {
+  AIPOS.views.episode = (main, store, episodeId, tab) => {
     const episode = store.get('episodes', episodeId);
-    if (!episode) { main.append(empty('エピソードが見つかりません')); return; }
+    if (!episode) { main.append(empty('話が見つかりません')); return; }
     const series = store.get('series', episode.seriesId) || {};
-    step = Math.min(7, Math.max(1, Number(step) || 1));
+    if (!TABS.some(t => t.id === tab)) tab = 'script';
+    const [stLabel, stCls] = EP_STATUS[episode.status] || EP_STATUS.draft;
 
     /* --- ヘッダー --- */
     main.append(h('div', { class: 'page-head' },
       h('div', {},
-        h('a', { href: '#/dashboard', class: 'muted' }, '← ダッシュボード'),
-        h('h1', {}, `✍️ 第${episode.number}話「${episode.title || '無題'}」`),
-        h('div', { class: 'muted' }, `${series.name} / 進捗 ${AIPOS.progress(store, episode)}%`)),
+        h('a', { href: '#/dashboard', class: 'muted' }, '← マイ作品'),
+        h('h1', {}, `${series.name} 第${episode.number}話「${episode.title || '無題'}」`, ' ', badge(stLabel, stCls)),
+      ),
       h('div', { class: 'row-gap' },
         h('button', { class: 'btn', onclick: () => renameEpisode(store, episode) }, '✏️ タイトル'),
-        h('button', { class: 'btn', onclick: () => location.hash = '#/review/' + episode.id }, '✅ レビューへ'))));
+        h('button', { class: 'btn', onclick: () => openReadThrough(store, episode, series) }, '📖 通し読み'),
+        h('button', { class: 'btn', onclick: () => openExportMenu(store, episode, series) }, '📤 書き出し'))));
 
-    /* --- ステップナビ --- */
+    /* --- タブ --- */
     main.append(h('div', { class: 'wizard-nav' },
-      AIPOS.PIPELINE.map(s => {
-        const st = AIPOS.stepStatus(store, episode, s.id);
-        return h('button', {
-          class: 'wstep' + (s.step === step ? ' active' : ''),
-          onclick: () => location.hash = `#/episode/${episode.id}/${s.step}`
-        }, `${STEP_ICON[st]} ${s.step}. ${s.label}`);
-      })));
+      TABS.map(t => h('button', {
+        class: 'wstep' + (t.id === tab ? ' active' : ''),
+        onclick: () => location.hash = `#/episode/${episode.id}/${t.id}`
+      }, `${t.icon} ${t.label}`))));
 
     const body = h('div', { class: 'wizard-body' });
     main.append(body);
-    [step1, step2, step3, step4, step5, step6, step7][step - 1](body, store, episode, series);
-
-    /* --- 前へ/次へ --- */
-    main.append(h('div', { class: 'wizard-foot' },
-      step > 1 ? h('button', { class: 'btn', onclick: () => location.hash = `#/episode/${episode.id}/${step - 1}` }, '← 前へ') : h('span'),
-      step < 7 ? h('button', { class: 'btn btn-accent', onclick: () => location.hash = `#/episode/${episode.id}/${step + 1}` }, '次へ →') : h('span')));
+    if (tab === 'script') tabScript(body, store, episode, series);
+    else if (tab === 'video') tabVideo(body, store, episode, series);
+    else tabFeedback(body, store, episode, series);
   };
 
   function renameEpisode(store, ep) {
     const form = makeForm([{ key: 'title', label: 'タイトル' }, { key: 'number', label: '話数', type: 'number' }], ep);
-    modal('エピソード情報', form.el, [
+    modal('話の情報', form.el, [
       { label: 'キャンセル', className: 'btn-ghost' },
       { label: '保存', className: 'btn btn-accent', onClick: () => { store.update('episodes', ep.id, form.read()); } }]);
   }
 
-  /* ============ ① 台本 ============ */
-  function step1(body, store, ep) {
-    const ta = h('textarea', { rows: 16, class: 'script-area', placeholder: 'ここに台本を書きます。\n\n「---」の行、または空行でページを区切れます。\n\n例:\nもりのあさ。モモはめをさましました。\n---\nモモはもりへでかけます。' });
-    ta.value = ep.scriptRaw || '';
-    const save = () => store.update('episodes', ep.id, { scriptRaw: ta.value });
-
-    body.append(AIPOS.ui.section('① 台本を書く',
-      h('p', { class: 'muted' }, '物語の魂はあなたが書きます。AIはこの台本を分割・演出・チェックする係です。区切り方: 「---」の行/空行/「ページ1」見出し'),
-      ta,
-      h('div', { class: 'row-gap', style: 'margin-top:12px' },
-        h('button', { class: 'btn', onclick: () => { save(); toast('💾 台本を保存しました', 'success'); } }, '💾 保存'),
-        h('button', {
-          class: 'btn btn-accent btn-big', onclick: () => {
-            save();
-            const hasPages = store.list('pages', p => p.episodeId === ep.id).length > 0;
-            if (hasPages && !AIPOS.ui.confirm('すでにページがあります。台本から作り直しますか?(現在のページは置き換わります。直前の状態は履歴に残ります)')) return;
-            const r = AIPOS.startProduction(store, store.get('episodes', ep.id));
-            if (!r.ok) { toast('⚠️ ' + (r.log[0]?.message || '実行できませんでした'), 'error'); return; }
-            modal('🎬 制作開始 — オーケストレーター実行結果',
-              h('ul', { class: 'log-list' }, r.log.map(l => h('li', {}, `${l.ok ? '✅' : '⚠️'} [${l.agent}] ${l.message || ''}`))),
-              [{ label: 'ページを確認する →', className: 'btn btn-accent', onClick: () => { location.hash = `#/episode/${ep.id}/2`; } }]);
-          }
-        }, '🎬 制作開始(一括実行)'))));
+  /* 通し読み(確定済みの話をいつでもまとめて読める) */
+  function openReadThrough(store, episode, series) {
+    const pages = store.list('pages', p => p.episodeId === episode.id);
+    const body = pages.length
+      ? h('div', { class: 'read-through' }, pages.map(p =>
+          h('div', { class: 'read-page' }, h('div', { class: 'muted' }, `ページ${p.number}`), h('p', {}, p.text))))
+      : h('div', { class: 'read-through' }, h('p', {}, (episode.scriptRaw || '(まだ台本がありません)')));
+    modal(`📖 ${series.name} 第${episode.number}話「${episode.title}」`, body, [{ label: '閉じる', className: 'btn-accent' }]);
   }
 
-  /* ============ ② ページ ============ */
-  function step2(body, store, ep, series) {
-    const pages = store.list('pages', p => p.episodeId === ep.id);
-    const detect = AIPOS.AgentRegistry.get('characterManager');
+  function openExportMenu(store, episode, series) {
+    const dl = AIPOS.exporters;
+    const name = `${series.name}_第${episode.number}話`;
+    const body = h('div', { class: 'export-grid' },
+      h('button', { class: 'btn export-btn', onclick: () => dl.download(name + '.md', dl.episodeMarkdown(store, episode.id), 'text/markdown') }, '📕 絵本Markdown'),
+      h('button', { class: 'btn export-btn', onclick: () => dl.download(name + '.html', dl.episodeHTML(store, episode.id), 'text/html') }, '🖨 印刷用HTML絵本'),
+      h('button', { class: 'btn export-btn', onclick: () => dl.download(name + '_プロンプト.csv', dl.promptsCSV(store, episode.id), 'text/csv') }, '📊 プロンプトCSV'));
+    modal('書き出し', body, [{ label: '閉じる', className: 'btn-ghost' }]);
+  }
 
-    const renumber = () => {
-      store.list('pages', p => p.episodeId === ep.id)
-        .forEach((p, i) => { if (p.number !== i + 1) store.update('pages', p.id, { number: i + 1 }); });
+  /* ============ ✍️ 台本 ============ */
+  function tabScript(body, store, ep, series) {
+    const ta = h('textarea', { rows: 16, class: 'script-area', placeholder: 'ここに台本を書きます。区切らなくてもOK(動画プロンプトを作るときに自動でページ分けします)。\n\n例:\nもりのあさ。モモはめをさましました。\n\nモモはもりへでかけます。' });
+    ta.value = ep.scriptRaw || '';
+    const save = (silent) => {
+      store.update('episodes', ep.id, { scriptRaw: ta.value });
+      if (!silent) toast('💾 保存しました', 'success');
     };
 
-    body.append(AIPOS.ui.section('② ページを確認・編集',
-      h('p', { class: 'muted' }, '登場キャラはシリーズ聖書から自動検出されます(チップ表示)。本文を直したら💾を押してください。'),
-      pages.length ? pages.map(p => {
-        const ta = h('textarea', { rows: 3 });
-        ta.value = p.text;
-        const chips = (p.characterIds || []).map(id => {
-          const c = store.get('characters', id);
-          return c ? badge('🧸 ' + c.name, 'badge-blue') : null;
-        });
-        return h('div', { class: 'page-card' },
-          h('div', { class: 'page-card-head' },
-            h('strong', {}, `ページ ${p.number}`),
-            h('span', { class: 'row-gap' }, chips),
-            h('span', { class: 'spacer' }),
-            h('button', { class: 'btn-sm', title: '上へ', onclick: () => { swap(store, ep, p, -1); } }, '↑'),
-            h('button', { class: 'btn-sm', title: '下へ', onclick: () => { swap(store, ep, p, +1); } }, '↓'),
-            h('button', {
-              class: 'btn-sm', onclick: () => {
-                if (AIPOS.ui.confirm(`ページ${p.number}を削除しますか?`)) { store.remove('pages', p.id); renumber(); }
+    body.append(AIPOS.ui.section('✍️ 台本を書く',
+      h('p', { class: 'muted' }, '物語の魂はあなたが書きます。AIはこのあと、動画プロンプト作りとアドバイスのお手伝いをします。'),
+      ta,
+      h('div', { class: 'row-gap', style: 'margin-top:12px' },
+        h('button', { class: 'btn', onclick: () => save(false) }, '💾 保存'),
+        ep.status === 'done'
+          ? h('button', { class: 'btn', onclick: () => { save(true); store.update('episodes', ep.id, { status: 'draft' }); toast('下書きに戻しました'); } }, '下書きに戻す')
+          : h('button', {
+              class: 'btn btn-accent btn-big', onclick: () => {
+                save(true);
+                store.update('episodes', ep.id, { status: 'done' }, { version: true, label: '確定前の台本' });
+                toast('🎉 確定しました!いつでも「通し読み」で見返せます', 'success');
+                AIPOS.rerender();
               }
-            }, '🗑')),
-          ta,
-          h('div', { class: 'row-gap', style: 'margin-top:6px' },
-            h('button', {
-              class: 'btn-sm', onclick: () => {
-                store.update('pages', p.id, {
-                  text: ta.value,
-                  characterIds: detect.detectCharacters(store, ep.seriesId, ta.value)
-                }, { version: true, label: `ページ${p.number}本文の変更前` });
-                toast('💾 保存しました(登場キャラも再検出)', 'success');
-              }
-            }, '💾 保存')));
-      }) : empty('まだページがありません。①台本から「🎬 制作開始」を実行してください'),
-      h('button', {
-        class: 'btn', style: 'margin-top:8px', onclick: () => {
-          store.add('pages', { episodeId: ep.id, number: pages.length + 1, text: '' });
-          toast('ページを追加しました');
-        }
-      }, '+ ページを追加')));
+            }, '✅ この話を確定する'))));
+
+    const pages = store.list('pages', p => p.episodeId === ep.id);
+    if (pages.length) {
+      body.append(AIPOS.ui.section('ページ分け(動画プロンプト用)',
+        h('p', { class: 'muted' }, `現在 ${pages.length} ページに分かれています。台本を大きく書き直したときは、下のボタンで作り直せます。`),
+        h('button', {
+          class: 'btn-sm', onclick: () => {
+            if (!AIPOS.ui.confirm('台本から作り直します。ページごとの動画プロンプトは失われます(直前の状態は履歴から戻せます)。よろしいですか?')) return;
+            save(true);
+            const r = AIPOS.AgentRegistry.get('scriptAnalyzer').run(store, store.get('episodes', ep.id));
+            toast((r.ok ? '✅ ' : '⚠️ ') + r.message, r.ok ? 'success' : 'error');
+          }
+        }, '🔁 台本からページを作り直す')));
+    }
   }
 
-  function swap(store, ep, page, dir) {
+  /* ============ 🎬 動画プロンプト ============ */
+  function tabVideo(body, store, ep, series) {
     const pages = store.list('pages', p => p.episodeId === ep.id);
-    const i = pages.findIndex(p => p.id === page.id);
-    const j = i + dir;
-    if (j < 0 || j >= pages.length) return;
-    store.update('pages', pages[i].id, { number: j + 1 });
-    store.update('pages', pages[j].id, { number: i + 1 });
-  }
 
-  /* ============ ③ 絵コンテ ============ */
-  function step3(body, store, ep) {
-    const pages = store.list('pages', p => p.episodeId === ep.id);
-    const agent = AIPOS.AgentRegistry.get('storyboardDirector');
+    if (!pages.length) {
+      body.append(AIPOS.ui.section('🎬 動画プロンプト',
+        h('p', { class: 'muted' }, '先に台本をページに分けます(自動で分かれます。「---」の行や空行で区切ってもOK)。'),
+        h('button', {
+          class: 'btn btn-accent btn-big', onclick: () => {
+            if (!ep.scriptRaw || !ep.scriptRaw.trim()) { toast('先に①台本を書いてください', 'error'); return; }
+            const r1 = AIPOS.AgentRegistry.get('scriptAnalyzer').run(store, ep);
+            if (!r1.ok) { toast('⚠️ ' + r1.message, 'error'); return; }
+            const r2 = AIPOS.AgentRegistry.get('promptGenerator').run(store, store.get('episodes', ep.id), {});
+            toast('✅ ページ分けとプロンプト作成が終わりました', 'success');
+            AIPOS.rerender();
+          }
+        }, '✂️ 台本をページに分けてプロンプトを作る')));
+      return;
+    }
 
-    body.append(AIPOS.ui.section('③ 絵コンテ(AIディレクターに依頼できます)',
-      aiAssistCard('AIディレクターに絵コンテ案を依頼(採用は「レビュー」画面から)',
-        () => agent.buildPrompt(store, ep),
-        text => agent.importResult(store, ep, text)),
-      pages.length ? pages.map(p => {
-        const spec = AIPOS.STORYBOARD_FIELDS.map(f => ({
-          key: 'storyboard.' + f.key, label: f.label,
-          type: ['imageNote', 'videoNote', 'intent'].includes(f.key) ? 'textarea' : 'text',
-          rows: 2
-        }));
-        const form = makeForm(spec, p);
-        const filled = AIPOS.STORYBOARD_FIELDS.filter(f => p.storyboard[f.key]).length;
-        return h('details', { class: 'accordion' },
-          h('summary', {},
-            `ページ ${p.number} `, badge(filled ? `${filled}/13項目` : '未記入', filled ? 'badge-green' : ''),
-            h('span', { class: 'muted' }, ' — ' + p.text.slice(0, 30))),
-          form.el,
-          h('button', {
-            class: 'btn btn-accent btn-sm', onclick: () => {
-              store.update('pages', p.id, deepPatch(p, form.read()), { version: true, label: `ページ${p.number}絵コンテの変更前` });
-              toast('💾 絵コンテを保存しました', 'success');
-            }
-          }, '💾 このページを保存'));
-      }) : empty('まだページがありません')));
-  }
-
-  /* ============ ④ 画像プロンプト ============ */
-  function step4(body, store, ep) {
-    const pages = store.list('pages', p => p.episodeId === ep.id);
     if (!AIPOS.state.providerId) AIPOS.state.providerId = 'chatgpt';
     const provider = AIPOS.getProvider(AIPOS.state.providerId);
     const gen = AIPOS.AgentRegistry.get('promptGenerator');
 
-    body.append(AIPOS.ui.section('④ 画像生成プロンプト(6つの画像AIに対応)',
+    body.append(AIPOS.ui.section('🎬 動画にするプロンプト',
       h('div', { class: 'row-gap' },
+        h('span', { class: 'muted' }, '画像AI: '),
         h('select', {
           onchange: e => { AIPOS.state.providerId = e.target.value; AIPOS.saveState(); AIPOS.rerender(); }
         }, AIPOS.PromptProviders.map(pp =>
@@ -1847,15 +1859,12 @@ ${sheets}
             const r = gen.run(store, ep, { providerId: provider.id });
             toast((r.ok ? '✅ ' : '⚠️ ') + r.message, r.ok ? 'success' : 'error');
           }
-        }, `⚡ ${provider.label}用を全ページ生成`),
-        h('button', {
-          class: 'btn', onclick: () => {
-            const r = gen.run(store, ep, {});
-            toast((r.ok ? '✅ 全AI分を生成しました' : '⚠️ ' + r.message), r.ok ? 'success' : 'error');
-          }
-        }, '全AI一括生成')),
-      h('p', { class: 'muted' }, `💡 ${provider.hint}。キャラの姿は聖書の「AI画像固定設定」から自動で入ります。`),
-      pages.length ? pages.map(p => {
+        }, `⚡ 全ページ生成`),
+        h('span', { class: 'spacer' }),
+        h('span', { class: 'muted' }, '画風: ' + (series.artStyle ? series.artStyle.slice(0, 30) + '…' : '未設定')),
+        h('a', { href: '#', class: 'muted', onclick: (e) => { e.preventDefault(); AIPOS.state.seriesId = series.id; AIPOS.saveState(); location.hash = '#/bible'; } }, '編集')),
+      h('p', { class: 'muted' }, `💡 ${provider.hint}`),
+      pages.map(p => {
         const ta = h('textarea', { rows: 4 });
         ta.value = p.prompts[provider.id] || '(未生成 — 上の⚡ボタンで生成)';
         return h('div', { class: 'page-card' },
@@ -1872,10 +1881,9 @@ ${sheets}
             }, '💾')),
           ta,
           imageAttach(store, p));
-      }) : empty('まだページがありません')));
+      })));
   }
 
-  /* 画像添付(生成した画像をページに紐づけて絵本HTMLに反映) */
   function imageAttach(store, page) {
     const input = h('input', {
       type: 'file', accept: 'image/*', onchange: e => {
@@ -1883,7 +1891,7 @@ ${sheets}
         if (!file) return;
         if (file.size > 500 * 1024) {
           store.update('pages', page.id, { imageName: file.name, imageDataUrl: '' });
-          toast('⚠️ 500KBを超えるためファイル名のみ記録しました(Phase 2で大容量保存に対応予定)', 'error');
+          toast('⚠️ 500KBを超えるためファイル名のみ記録しました', 'error');
           return;
         }
         const reader = new FileReader();
@@ -1903,119 +1911,42 @@ ${sheets}
       }, '添付を外す') : null);
   }
 
-  /* ============ ⑤ ナレーション ============ */
-  function step5(body, store, ep) {
-    const pages = store.list('pages', p => p.episodeId === ep.id);
-    const agent = AIPOS.AgentRegistry.get('narrationDirector');
+  /* ============ 📝 改善提案(絵本作家・脚本家目線) ============ */
+  function tabFeedback(body, store, ep, series) {
+    const reviewer = AIPOS.AgentRegistry.get('qualityReviewer');
+    const coach = AIPOS.AgentRegistry.get('storyWriterCoach');
 
-    body.append(AIPOS.ui.section('⑤ ナレーション(DomoAI向け読み聞かせ指示)',
-      h('div', { class: 'row-gap' },
-        h('button', {
-          class: 'btn btn-accent', onclick: () => {
-            const r = agent.run(store, ep);
-            toast((r.ok ? '✅ ' : '⚠️ ') + r.message, r.ok ? 'success' : 'error');
-          }
-        }, '⚡ 初期指示を生成'),
-        h('button', {
-          class: 'btn', onclick: () =>
-            AIPOS.exporters.download(`ナレーション指示書_${ep.title}.txt`, AIPOS.exporters.narrationSheet(store, ep.id))
-        }, '📤 指示書を書き出し'),
-        h('button', { class: 'btn', onclick: () => copyText(AIPOS.exporters.narrationSheet(store, ep.id)) }, '📋 指示書をコピー')),
-      aiAssistCard('ナレーション演出をAIに依頼(採用は「レビュー」画面から)',
-        () => agent.buildPrompt(store, ep),
-        text => agent.importResult(store, ep, text)),
-      pages.length ? pages.map(p => {
-        const spec = AIPOS.NARRATION_FIELDS.map(f => ({
-          key: 'narration.' + f.key, label: f.label,
-          type: ['subtitle', 'acting'].includes(f.key) ? 'textarea' : 'text', rows: 2
-        }));
-        const form = makeForm(spec, p);
-        return h('details', { class: 'accordion' },
-          h('summary', {}, `ページ ${p.number} `, h('span', { class: 'muted' }, '— ' + p.text.slice(0, 30))),
-          form.el,
-          h('button', {
-            class: 'btn btn-accent btn-sm', onclick: () => {
-              store.update('pages', p.id, deepPatch(p, form.read()), { version: true, label: `ページ${p.number}ナレーションの変更前` });
-              toast('💾 保存しました', 'success');
-            }
-          }, '💾 このページを保存'));
-      }) : empty('まだページがありません')));
-  }
+    const findings = reviewer.runLocal(store, ep);
+    const LV = { error: ['NG', 'badge-red'], warn: ['注意', 'badge-orange'], info: ['参考', 'badge-blue'] };
+    body.append(AIPOS.ui.section('🔎 かんたんチェック',
+      findings.length ? h('div', {}, findings.map(f => {
+        const [label, cls] = LV[f.level] || LV.info;
+        return h('div', { class: 'finding-row' }, badge(label, cls), h('strong', {}, f.where), h('span', {}, f.msg));
+      })) : h('p', {}, '🎉 特に気になる点はありません!')));
 
-  /* ============ ⑥ 公開素材(YouTube) ============ */
-  function step6(body, store, ep) {
-    const agent = AIPOS.AgentRegistry.get('seoManager');
-    const spec = [
-      { key: 'youtube.title', label: 'タイトル' },
-      { key: 'youtube.description', label: '概要欄', type: 'textarea', rows: 6 },
-      { key: 'youtube.tags', label: 'タグ(カンマ区切り)', type: 'textarea', rows: 2 },
-      { key: 'youtube.chapters', label: 'チャプター', type: 'textarea', rows: 4 },
-      { key: 'youtube.thumbnailCopy', label: 'サムネイルコピー' },
-      { key: 'youtube.publishAt', label: '公開予約(メモ)', ph: '例: 2026-07-20 18:00' },
-      { key: 'youtube.playlist', label: '再生リスト' }
-    ];
-    const form = makeForm(spec, ep);
+    body.append(AIPOS.ui.section('🖋 絵本作家・脚本家としてのアドバイス',
+      h('p', { class: 'muted' }, '物語の構成・テンポ・感情の起伏・読み聞かせやすさなどを、プロの視点でチェックしてもらえます。台本さえ書けていればいつでも依頼できます。'),
+      ep.scriptRaw && ep.scriptRaw.trim()
+        ? aiAssistCard('アドバイスをもらう', () => coach.buildPrompt(store, ep), text => coach.importResult(store, ep, text))
+        : empty('先に①台本を書いてください')));
 
-    body.append(AIPOS.ui.section('⑥ 公開素材(YouTube)',
-      h('div', { class: 'row-gap' },
-        h('button', {
-          class: 'btn btn-accent', onclick: () => {
-            const r = agent.run(store, ep);
-            toast('✅ ' + r.message, 'success'); AIPOS.rerender();
-          }
-        }, '⚡ YouTube素材を生成(空欄のみ)'),
-        h('button', { class: 'btn', onclick: () => copyText(store.get('episodes', ep.id).youtube.title) }, '📋 タイトル'),
-        h('button', { class: 'btn', onclick: () => copyText(store.get('episodes', ep.id).youtube.description) }, '📋 概要欄'),
-        h('button', { class: 'btn', onclick: () => copyText(store.get('episodes', ep.id).youtube.tags) }, '📋 タグ')),
-      h('p', { class: 'muted' }, '💡 公開予約・再生リストの自動登録はPhase 3(YouTube API連携)で対応予定。今はコピーして使ってください。'),
-      form.el,
-      h('button', {
-        class: 'btn btn-accent', onclick: () => {
-          store.update('episodes', ep.id, deepPatch(ep, form.read()), { version: true, label: 'YouTube素材の変更前' });
-          toast('💾 保存しました', 'success');
-        }
-      }, '💾 保存')));
-  }
+    const suggestions = store.list('suggestions', s => s.episodeId === ep.id)
+      .sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) ||
+                      String(b.createdAt).localeCompare(String(a.createdAt)));
+    const ST = { pending: ['未読', 'badge-orange'], adopted: ['採用', 'badge-green'], rejected: ['却下', 'badge-red'], held: ['保留', ''] };
 
-  /* ============ ⑦ 書き出し ============ */
-  function step7(body, store, ep, series) {
-    const dl = AIPOS.exporters;
-    const name = `${series.name}_第${ep.number}話`;
-    const buttons = [
-      ['📕 絵本Markdown', () => dl.download(name + '.md', dl.episodeMarkdown(store, ep.id), 'text/markdown')],
-      ['🖨 印刷用HTML絵本', () => dl.download(name + '.html', dl.episodeHTML(store, ep.id), 'text/html')],
-      ['📊 プロンプトCSV', () => dl.download(name + '_プロンプト.csv', dl.promptsCSV(store, ep.id), 'text/csv')],
-      ['🎙 ナレーション指示書', () => dl.download(name + '_ナレーション.txt', dl.narrationSheet(store, ep.id))],
-      ['🗂 エピソードJSON', () => {
-        const bundle = {
-          exportedAt: AIPOS.now(), appVersion: AIPOS.APP_VERSION,
-          episode: ep, pages: store.list('pages', p => p.episodeId === ep.id),
-          series, characters: store.list('characters', c => c.seriesId === ep.seriesId)
-        };
-        dl.download(name + '.json', JSON.stringify(bundle, null, 2), 'application/json');
-      }],
-      ['📖 シリーズ聖書MD', () => dl.download(`聖書_${series.name}.md`, dl.bibleMarkdown(store, series.id), 'text/markdown')]
-    ];
-
-    body.append(AIPOS.ui.section('⑦ 書き出し',
-      h('p', { class: 'muted' }, 'EPUB / PDF / Kindle / Audible原稿はPhase 2以降で対応予定です(ロードマップ参照)。印刷用HTMLはブラウザの印刷からPDF保存できます。'),
-      h('div', { class: 'export-grid' },
-        buttons.map(([label, fn]) => h('button', { class: 'btn export-btn', onclick: fn }, label))),
-      h('hr'),
-      h('div', { class: 'row-gap' },
-        h('span', {}, '仕上げ: '),
-        ep.status === 'done'
-          ? h('span', {}, badge('完成🎉', 'badge-green'), ' ',
-              h('button', { class: 'btn-sm', onclick: () => store.update('episodes', ep.id, { status: 'making' }) }, '制作中に戻す'))
-          : h('button', {
-              class: 'btn btn-accent', onclick: () => {
-                const findings = AIPOS.AgentRegistry.get('qualityReviewer').runLocal(store, ep);
-                const errors = findings.filter(f => f.level === 'error');
-                if (errors.length && !AIPOS.ui.confirm(`⚠️ AI編集長の検査でNG ${errors.length}件があります。それでも完成にしますか?`)) return;
-                store.update('episodes', ep.id, { status: 'done' });
-                toast('🎉 完成おめでとうございます!', 'success');
-              }
-            }, '🎉 このエピソードを完成にする'))));
+    body.append(AIPOS.ui.section(`💬 もらったアドバイス(${suggestions.filter(s => s.status === 'pending').length}件が未読)`,
+      suggestions.length ? suggestions.map(sg => {
+        const [label, cls] = ST[sg.status] || ST.pending;
+        return h('div', { class: 'suggestion-card' },
+          h('div', { class: 'suggestion-head' }, h('strong', {}, sg.title), h('span', { class: 'spacer' }), badge(label, cls)),
+          h('p', { class: 'suggestion-body' }, sg.body || ''),
+          sg.status === 'pending' || sg.status === 'held' ? h('div', { class: 'row-gap' },
+            h('button', { class: 'btn-sm btn-accent', onclick: () => { AIPOS.adoptSuggestion(store, sg.id); toast('✅ 確認済みにしました', 'success'); } }, '✓ 確認した'),
+            h('button', { class: 'btn-sm', onclick: () => { AIPOS.rejectSuggestion(store, sg.id); toast('却下しました'); } }, '✗ 却下'),
+            sg.status !== 'held' ? h('button', { class: 'btn-sm', onclick: () => { AIPOS.holdSuggestion(store, sg.id); toast('保留にしました'); } }, '⏸ 保留') : null
+          ) : null);
+      }) : empty('まだアドバイスはありません。上の「アドバイスをもらう」から依頼できます')));
   }
 
 })(window.AIPOS);
@@ -2206,12 +2137,9 @@ ${sheets}
   const store = new AIPOS.Store(new AIPOS.LocalStorageProvider());
   AIPOS.store = store;
 
-  /* ---- ナビゲーション ---- */
+  /* ---- ナビゲーション(シンプル構成。詳細設定はシリーズカードからのリンクのみ) ---- */
   const NAV = [
-    { hash: '#/dashboard', icon: '🏠', label: 'ダッシュボード' },
-    { hash: '#/bible',     icon: '📖', label: 'シリーズ聖書' },
-    { hash: '#/studio',    icon: '✍️', label: '制作スタジオ' },
-    { hash: '#/review',    icon: '✅', label: 'レビュー' },
+    { hash: '#/dashboard', icon: '🏠', label: 'マイ作品' },
     { hash: '#/history',   icon: '🕘', label: '履歴' },
     { hash: '#/settings',  icon: '⚙️', label: '設定' }
   ];
@@ -2222,7 +2150,7 @@ ${sheets}
     const cur = location.hash || '#/dashboard';
     NAV.forEach(n => {
       const active = cur.startsWith(n.hash) ||
-        (n.hash === '#/studio' && cur.startsWith('#/episode'));
+        (n.hash === '#/dashboard' && (cur.startsWith('#/episode') || cur.startsWith('#/bible')));
       nav.append(h('a', { href: n.hash, class: 'nav-item' + (active ? ' active' : '') },
         h('span', { class: 'nav-icon' }, n.icon), n.label));
     });
@@ -2238,9 +2166,7 @@ ${sheets}
     try {
       switch (view) {
         case 'bible':    AIPOS.views.bible(main, store); break;
-        case 'studio':   AIPOS.views.studio(main, store); break;
         case 'episode':  AIPOS.views.episode(main, store, a, b); break;
-        case 'review':   AIPOS.views.review(main, store, a); break;
         case 'history':  AIPOS.views.history(main, store); break;
         case 'settings': AIPOS.views.settings(main, store); break;
         default:         AIPOS.views.dashboard(main, store);
