@@ -184,6 +184,18 @@ label.btn input[type="file"] { display: none; }
 .read-page { padding: 14px 0; border-bottom: 1px dashed var(--line); }
 .read-page p { white-space: pre-wrap; line-height: 2; font-size: 1.05rem; margin: 6px 0 0; }
 
+/* ---------- 動画にする(素材・プレビュー) ---------- */
+.material-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.material-box {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: #fff; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px;
+}
+.material-box input[type="file"] { max-width: 210px; font-size: .8rem; }
+.slider-row { display: inline-flex; align-items: center; gap: 6px; }
+.slider-row input[type="range"] { width: 120px; }
+.preview-img { max-width: 100%; max-height: 46vh; border-radius: 12px; display: block; margin: 8px auto; }
+.preview-text { text-align: center; font-size: 1.15rem; line-height: 2; margin-top: 10px; white-space: pre-wrap; }
+
 /* ---------- AI連携カード ---------- */
 .ai-card {
   border: 2px solid var(--blue); border-radius: 12px;
