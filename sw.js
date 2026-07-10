@@ -1,6 +1,6 @@
 'use strict';
 /* Service Worker — ネットワーク優先+キャッシュfallback(オフライン対応) */
-const CACHE = 'aipos-v1.0.1';
+const CACHE = 'aipos-v1.1.0';
 const SHELL = ['./', './index.html', './manifest.json', './js/app.bundle.js'];
 
 self.addEventListener('install', e => {
